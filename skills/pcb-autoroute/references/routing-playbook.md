@@ -5,8 +5,9 @@
 - **Clearance (`CLR`)**: `0.10 mm` (JLC 4L standard: `0.09 mm`).
 - **Signal width**: `0.10 mm` (`0.05 mm` grid = 2 cells).
 - **Power widths**: `0.25 mm` for high-current buses (`SYS`, `VBAT`, `VBUS`, `V5`, inductor switch nodes); `0.15 mm` for low-current logic/LDO rails (`V3V3`, `V2V8`, `V1V8`, `VSP`, `VSN`, `A3V3`, `CODEC_*`, `LED_*`); `0.10 mm` for `< 10 mA` analog filter branches (`A3V3_ADC`).
-- **Vias**: **`0.40 mm` outer diameter / `0.20 mm` drill** (`0.10 mm` annular ring -> satisfies `0.20 mm` hole-to-copper clearance with `0.10 mm` trace clearance: `0.10 + 0.10 = 0.20 mm`).
-  - Avoid `0.45/0.30` and `0.30/0.15` when `min_hole_clearance = 0.20 mm` and `CLR = 0.10 mm`: both have `0.075 mm` annular rings (`0.075 + 0.10 = 0.175 < 0.20 mm`), producing 130+ `hole_clearance` DRC errors.
+- **Vias**: **`0.50 mm` outer diameter / `0.30 mm` drill** (JLC no-fee `0.30 mm` drill class, saving ~\$38 over `0.20/0.25 mm` drills, with `0.10 mm` annular ring -> `0.60 - 0.15 - 0.25 = 0.20 mm` exact `hole_clearance`).
+  - Avoid `0.45/0.30` and `0.30/0.15` when `min_hole_clearance = 0.20 mm` and `CLR = 0.10 mm`: both have `0.075 mm` annular rings (`0.075 + 0.10 = 0.175 < 0.20 mm`), producing 100+ `hole_clearance` DRC errors.
+  - Avoid `0.40/0.20` unless dense BGA/QFN pitch forces it: `< 0.30 mm` drill adds ~\$38 at JLC (small-via fee + mandatory 4-wire Kelvin test + TG155).
 
 ## 2. C Kernel Architecture (`_grid_astar.c`)
 - **0.05 mm native grid** with `uint16_t` static obstacle map (`stat`) and `int32_t` epoch-reset A* (`epoch` counter -> O(1) reset between searches).

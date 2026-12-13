@@ -12,10 +12,10 @@ Drive dense 4-layer KiCad boards to **0 unrouted nets, 0 KiCad DRC errors, 0 unc
 1. **Physics & Channel Conservation First**:
    - Before tuning router heuristics, check whether the package pitch + via geometry physically fits on 4 layers.
    - Example: a 104-pin `0.35 mm`-pitch QFN without via-in-pad hits a hard ~21–24 net channel-conservation floor on 4 layers (`JLC04121H-3313`, `0.40/0.20 mm` vias). A module/castellated or `>= 0.40 mm`-pitch layout has no such floor and reaches **0 / 0** cleanly once local corridors are opened.
-2. **Use Standard `0.40 / 0.20 mm` Vias on 4-Layer JLC**:
+2. **Use JLC No-Fee `0.50 / 0.30 mm` Vias on 4-Layer Boards**:
+   - Any via drill `< 0.30 mm` (`0.25` / `0.20 mm`) triggers JLC's high-precision class (+\$38 on 5 pcs: small-via fee + mandatory 4-wire Kelvin test + TG155).
    - `0.45 / 0.30 mm` vias only have a `0.075 mm` annular ring -> triggers `hole_clearance` violations (`0.075 + 0.10 = 0.175 < 0.20 mm`).
-   - `0.30 / 0.15 mm` vias ALSO only have a `0.075 mm` annular ring -> same `hole_clearance` issue.
-   - **`0.40 / 0.20 mm`** vias have a `0.10 mm` annular ring (`0.10 + 0.10 = 0.20 mm` exact) -> **0 `hole_clearance` errors** under strict JLC 4-layer rules.
+   - **`0.50 / 0.30 mm`** vias stay in JLC's no-fee `0.30 mm` drill class AND have a `0.10 mm` annular ring (`0.60 - 0.15 - 0.25 = 0.20 mm` exact `hole_clearance`) -> **0 `hole_clearance` errors** under strict JLC 4-layer rules.
 3. **Zero SMD Via-in-Pad (`m = VIA_D / 2 + 0.10`)**:
    - Keep routed via centers at least `VIA_D / 2 + 0.10 mm` (`0.30 mm` for `0.40 mm` vias) from every SMD pad edge (re-stamping only explicit `VIA_IN_PAD_OK` thermal/exposed-pad prewire vias).
    - Give passives `>= 0.45 mm` courtyard margin in placement so a `0.40 mm` via + `0.10 mm` clearance on both sides (`0.60 mm` total) can legally drop between adjacent passives.
