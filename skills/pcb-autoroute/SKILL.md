@@ -38,6 +38,7 @@ Drive dense 4-layer KiCad boards to **0 unrouted nets, 0 KiCad DRC errors, 0 unc
    - Board outline & cutout clearance: `0.40 mm` tracks, `0.55 mm` vias.
    - NPTH hole clearance: `d / 2 + 0.32 + copper_radius`.
    - SMD via-in-pad keepout: `VIA_D / 2 + 0.10` (`WALL` on `stat_via`).
+   - **High-speed reference-plane protection (`In1.Cu` GND under `F.Cu` diff pairs)**: stamp `rv_ref = VIA_D / 2 + zone_clearance + 0.05` (`0.60 mm` for `0.50/0.30 mm` vias + `0.30 mm` zone clearance) as `WALL` on `stat_via` along every `F.Cu` differential pair (`DSI`, `CSI`, `USB`) so foreign via `In1.Cu` antipads (`0.55 mm`) never notch the reference plane.
 2. **Pre-Passes**:
    - Deterministic QFN & fine-pitch connector (`J_Q5`) surface fanout on `B.Cu` (no vias).
    - Minimal targeted plane pre-taps ONLY for ultra-tight connector rows (e.g. `J_Q5` `GND`, `rad >= 0.85 mm`) — never pre-tap all 200 plane pads before signal routing (creates immovable obstacles).
@@ -46,6 +47,7 @@ Drive dense 4-layer KiCad boards to **0 unrouted nets, 0 KiCad DRC errors, 0 unc
    - Segment-level rip-up (`_rip_intersecting`) with entry-edge mincut probe (`strict=0`) + PathFinder history congestion + Bully-Rip deadlock breaker + 2-level tree straggler recovery + Auto-Promote pass (promotes final `<= 6` stragglers to front of `order` with global monotonic gate).
    - Use `0.012 mm` centerline buffer in `_net_components()` (tighter than 45-degree near-misses at `0.0353 mm`, compatible with `0.01 mm` stub pruning) and snap T-junctions onto both `PREWIRE` and same-net dynamic tracks.
 4. **Plane Pad Taps (`route_plane_taps()`)**:
+   - Tap split planes (`AGND`) **before** full-board `GND` (`sorted(PLANES, key=lambda k: plane_polys[k].area)`) so `GND` stitching vias never wall off split-plane exit corridors.
    - Filter valid plane-via targets strictly by `plane_poly.buffer(-0.35).contains(Point(vx, vy))` so out-of-plane layer-change vias are never mistaken for `In2.Cu` plane taps.
    - For any remaining deferred pads (especially split-plane edge pads like `R_AGND` or remote `AGND` mics), try fresh-via drop inside `poly.buffer(-0.35)` + 2-level blocker recovery.
 

@@ -300,6 +300,7 @@ class FastRouter:
                 self.lib.router_stamp_stat_box(self.r, 0, vx0, vy0, vx1, vy1, nval, 1)
 
         # 5. PREWIRE fixed tracks and vias
+        _diff_nets = {n for pr in getattr(D, 'PAIRS', ()) for n in pr}
         for t in PREWIRE['tracks']:
             n, L, pts = t[:3]
             tw = t[3] if len(t) > 3 else route.width(n)
@@ -308,9 +309,14 @@ class FastRouter:
             nval = self.NID[n] + 1
             rt = int(math.ceil((tw / 2.0 + TRACK_W / 2.0 + CLR + 0.01) / GRID))
             rv = int(math.ceil((tw / 2.0 + self.via_keep_mm + 0.015) / GRID))
+            # Protect In1.Cu GND reference continuity under F.Cu differential pairs:
+            # keep foreign vias >= (VIA_D/2 + zone_clr 0.30 + 0.05 = 0.60 mm) from centerline so 0.55 mm antipads never notch it.
+            rv_ref = int(math.ceil((VIA_D / 2.0 + 0.30 + 0.05) / GRID)) if (L == 0 and n in _diff_nets) else 0
             for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
                 self.lib.router_stamp_stat_seg(self.r, L, gx(x0), gy(y0), gx(x1), gy(y1), rt, nval, 0)
                 self.lib.router_stamp_stat_seg(self.r, 0, gx(x0), gy(y0), gx(x1), gy(y1), rv, nval, 1)
+                if rv_ref:
+                    self.lib.router_stamp_stat_seg(self.r, 0, gx(x0), gy(y0), gx(x1), gy(y1), rv_ref, WALL, 1)
         for n, vx, vy in PREWIRE['vias']:
             nval = self.NID[n] + 1
             for L in (0, 1, 2):
@@ -728,7 +734,7 @@ class FastRouter:
             plane_polys[n] = p
 
         tapped, failed = 0, []
-        for n in PLANES:
+        for n in sorted(PLANES, key=lambda k: plane_polys[k].area):
             if n not in self.NID:
                 continue
             nid = self.NID[n]
@@ -1071,7 +1077,7 @@ class FastRouter:
             else:
                 plane_polys[n] = Polygon(getattr(D, 'BOARD_OUTLINE', [(0, 0), (BOARD_W, 0), (BOARD_W, BOARD_H), (0, BOARD_H)])).buffer(-0.40)
         tapped = 0
-        for n in PLANES:
+        for n in sorted(PLANES, key=lambda k: plane_polys[k].area):
             if n not in self.NID:
                 continue
             nid = self.NID[n]
