@@ -1,0 +1,8 @@
+{
+  "name": "pcb-autoroute",
+  "version": "0.1.0",
+  "description": "C-accelerated 45-degree Grid A* PCB autorouter, KRT-inspired SA placement optimizer, and 4-layer KiCad DRC convergence skill.",
+  "skills": [
+    "skills/pcb-autoroute"
+  ]
+}
