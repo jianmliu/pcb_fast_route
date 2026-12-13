@@ -54,8 +54,9 @@ Drive dense 4-layer KiCad boards to **0 unrouted nets, 0 KiCad DRC errors, 0 unc
    - `drop_one_layer_vias()` must exempt **all** `PLANES` and `POUR_REGIONS` nets (including `AGND`, not just `GND`).
    - `prune_stubs()` must check mid-segment same-net crossings (`seg.intersection(LineString(q))`) so T-joined tracks are trimmed to the exact crossing point instead of deleted.
 2. Export KiCad PCB (`kicad_export.py`) and Gerbers (`gerber.zip`).
-3. Run `kicad-cli pcb drc --format json --severity-all` and verify:
+3. Run **both** `kicad-cli pcb drc --format json --severity-all` and **`kicad-cli pcb drc --refill-zones --format json --severity-all`** (treating `hole_to_hole`, `holes_co_located`, `via_dangling`, and `starved_thermal` as hard failures!) and verify:
    - **`0` error violations**
+   - **`0` warnings (0 drill collisions, 0 dangling vias)**
    - **`0` unconnected items**
    - **`0` `output.py` DRC errors**
 

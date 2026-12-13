@@ -34,6 +34,8 @@ typedef struct {
     uint16_t *dyn_vcnt;
     uint32_t *dyn_vsum;
     uint32_t *dyn_vsq;
+    uint16_t *via_hole_cnt; /* all drilled vias (same-net + foreign) within hole-to-hole keepout */
+    uint16_t *via_exact;    /* net_val at exact via center (allows reusing an existing same-net via) */
     uint16_t *hist;
     /* per-search epoch-stamped buffers */
     uint32_t epoch;
@@ -65,6 +67,8 @@ Router *router_create(int W, int H, int nL) {
     r->dyn_vcnt  = (uint16_t *)calloc((size_t)r->HW, sizeof(uint16_t));
     r->dyn_vsum  = (uint32_t *)calloc((size_t)r->HW, sizeof(uint32_t));
     r->dyn_vsq   = (uint32_t *)calloc((size_t)r->HW, sizeof(uint32_t));
+    r->via_hole_cnt = (uint16_t *)calloc((size_t)r->HW, sizeof(uint16_t));
+    r->via_exact    = (uint16_t *)calloc((size_t)r->HW, sizeof(uint16_t));
     r->hist      = (uint16_t *)calloc((size_t)r->N, sizeof(uint16_t));
     r->vis_epoch = (uint32_t *)calloc((size_t)r->N, sizeof(uint32_t));
     r->g_score   = (int32_t  *)malloc((size_t)r->N * sizeof(int32_t));
@@ -84,6 +88,7 @@ void router_free(Router *r) {
     if (!r) return;
     free(r->stat_trk); free(r->dyn_cnt); free(r->dyn_sum); free(r->dyn_sq);
     free(r->stat_via); free(r->dyn_vcnt); free(r->dyn_vsum); free(r->dyn_vsq);
+    free(r->via_hole_cnt); free(r->via_exact);
     free(r->hist); free(r->vis_epoch); free(r->g_score);
     free(r->parent); free(r->closed); free(r->dir_in);
     free(r->is_target); free(r->tgt_epoch);
@@ -208,6 +213,22 @@ void router_dyn_seg(Router *r, int layer, int x0, int y0, int x1, int y1, int tr
     }
 }
 
+void router_stamp_stat_hole(Router *r, int cx, int cy, int rad, uint16_t net_val) {
+    int x0 = cx - rad, x1 = cx + rad, y0 = cy - rad, y1 = cy + rad;
+    if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0;
+    if (x1 >= r->W) x1 = r->W - 1; if (y1 >= r->H) y1 = r->H - 1;
+    int r2 = rad * rad;
+    for (int y = y0; y <= y1; y++) {
+        int dy = y - cy, dy2 = dy * dy, row = y * r->W;
+        for (int x = x0; x <= x1; x++) {
+            int dx = x - cx;
+            if (dx * dx + dy2 <= r2) r->via_hole_cnt[row + x]++;
+        }
+    }
+    if (cx >= 0 && cx < r->W && cy >= 0 && cy < r->H && net_val != 0 && net_val != WALL)
+        r->via_exact[cy * r->W + cx] = net_val;
+}
+
 void router_dyn_via(Router *r, int cx, int cy, int trk_rad, int via_rad, uint16_t net_val, int delta) {
     int maxr = trk_rad > via_rad ? trk_rad : via_rad;
     int x0 = cx - maxr, x1 = cx + maxr, y0 = cy - maxr, y1 = cy + maxr;
@@ -222,8 +243,16 @@ void router_dyn_via(Router *r, int cx, int cy, int trk_rad, int via_rad, uint16_
                 for (int L = 0; L < r->nL; L++)
                     dyn_mod(r->dyn_cnt, r->dyn_sum, r->dyn_sq, L * r->HW + row + x, net_val, delta);
             }
-            if (d2 <= vr2) dyn_mod(r->dyn_vcnt, r->dyn_vsum, r->dyn_vsq, row + x, net_val, delta);
+            if (d2 <= vr2) {
+                dyn_mod(r->dyn_vcnt, r->dyn_vsum, r->dyn_vsq, row + x, net_val, delta);
+                if (delta > 0) r->via_hole_cnt[row + x]++;
+                else if (r->via_hole_cnt[row + x] > 0) r->via_hole_cnt[row + x]--;
+            }
         }
+    }
+    if (cx >= 0 && cx < r->W && cy >= 0 && cy < r->H) {
+        if (delta > 0) r->via_exact[cy * r->W + cx] = net_val;
+        else if (r->via_exact[cy * r->W + cx] == net_val) r->via_exact[cy * r->W + cx] = 0;
     }
 }
 
@@ -241,12 +270,13 @@ void router_bump_hist(Router *r, int layer, int x, int y, int rad, int amount) {
     }
 }
 
-/* Check if a via can be legally placed at (x, y) for net_val (for plane pad taps). */
+/* Check if a NEW via can be legally placed at (x, y) for net_val (enforces same-net & foreign hole-to-hole spacing). */
 int router_via_free(Router *r, int x, int y, uint16_t net_val) {
     if (x < 0 || x >= r->W || y < 0 || y >= r->H) return 0;
     int cell = y * r->W + x;
     uint16_t sv = r->stat_via[cell];
     if (sv != 0 && sv != net_val) return 0;
+    if (r->via_hole_cnt[cell] != 0) return 0;
     if (has_foreign(r->dyn_vcnt, r->dyn_vsum, r->dyn_vsq, cell, net_val)) return 0;
     return 1;
 }
@@ -490,6 +520,10 @@ int router_astar(Router *r, uint16_t net_val,
         int via_ok = (sv == 0 || sv == net_val);
         int via_soft = 0;
         if (via_ok && has_foreign(r->dyn_vcnt, r->dyn_vsum, r->dyn_vsq, cell, net_val)) {
+            if (strict) via_ok = 0;
+            else via_soft = rip_cost * 2;
+        }
+        if (via_ok && r->via_hole_cnt[cell] != 0 && r->via_exact[cell] != net_val) {
             if (strict) via_ok = 0;
             else via_soft = rip_cost * 2;
         }

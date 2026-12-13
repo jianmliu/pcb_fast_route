@@ -118,3 +118,20 @@ def test_soft_ripup_probe_and_via_keepout(lib):
         assert lib.router_via_free(r, 15, 15, 2) == 0
     finally:
         lib.router_free(r)
+
+
+def test_same_net_via_hole_to_hole_spacing(lib):
+    r = lib.router_create(60, 60, 2)
+    try:
+        # Place a dynamic via for net 1 at (20, 20) with via_rad=10 (0.50 mm hole-to-hole keepout)
+        lib.router_dyn_via(r, 20, 20, 6, 10, 1, +1)
+        # Same-net fresh via within 0.50 mm MUST be rejected by router_via_free (prevents hole_to_hole & holes_co_located)
+        assert lib.router_via_free(r, 20, 20, 1) == 0
+        assert lib.router_via_free(r, 24, 20, 1) == 0
+        # Outside via_rad=10 (> 0.50 mm) is legal
+        assert lib.router_via_free(r, 31, 20, 1) == 1
+        # Removing the via restores via_hole_cnt cleanly
+        lib.router_dyn_via(r, 20, 20, 6, 10, 1, -1)
+        assert lib.router_via_free(r, 20, 20, 1) == 1
+    finally:
+        lib.router_free(r)

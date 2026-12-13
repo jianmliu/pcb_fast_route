@@ -62,6 +62,7 @@ def _load_lib():
     lib.router_force_stat_box.argtypes = [vp, i32, i32, i32, i32, i32, u16]
     lib.router_stamp_stat_disc.argtypes = [vp, i32, i32, i32, i32, u16, i32]
     lib.router_stamp_stat_seg.argtypes = [vp, i32, i32, i32, i32, i32, i32, u16, i32]
+    lib.router_stamp_stat_hole.argtypes = [vp, i32, i32, i32, u16]
     lib.router_dyn_seg.argtypes = [vp, i32, i32, i32, i32, i32, i32, i32, u16, i32]
     lib.router_dyn_via.argtypes = [vp, i32, i32, i32, i32, u16, i32]
     lib.router_bump_hist.argtypes = [vp, i32, i32, i32, i32, i32]
@@ -246,6 +247,8 @@ class FastRouter:
             for L in (0, 1, 2):
                 self.lib.router_stamp_stat_disc(self.r, L, gx(hx), gy(hy), r_trk, WALL, 0)
             self.lib.router_stamp_stat_disc(self.r, 0, gx(hx), gy(hy), r_via, WALL, 1)
+            r_hole = int(math.ceil((hd / 2.0 + VIA_DRILL / 2.0 + 0.28) / GRID))
+            self.lib.router_stamp_stat_hole(self.r, gx(hx), gy(hy), r_hole, WALL)
 
         # 3. KEEPOUTS (all layers) and LAYER_KEEPOUTS
         for ko in getattr(D, 'KEEPOUTS', []):
@@ -275,6 +278,9 @@ class FastRouter:
         for p in self.pads:
             nval = (self.NID[p.net] + 1) if p.net else WALL
             lays = self.pad_layers[id(p)]
+            if p.drill > 0:
+                r_hole = int(math.ceil((p.drill / 2.0 + VIA_DRILL / 2.0 + 0.28) / GRID))
+                self.lib.router_stamp_stat_hole(self.r, gx(p.x), gy(p.y), r_hole, nval)
             if p.shape == 'circle':
                 r_base = p.w / 2.0 + pad_trk_pad
                 if p.drill > 0:
@@ -310,6 +316,7 @@ class FastRouter:
             for L in (0, 1, 2):
                 self.lib.router_stamp_stat_disc(self.r, L, gx(vx), gy(vy), self.tv_rad + 1, nval, 0)
             self.lib.router_stamp_stat_disc(self.r, 0, gx(vx), gy(vy), self.vv_rad + 1, nval, 1)
+            self.lib.router_stamp_stat_hole(self.r, gx(vx), gy(vy), self.vv_rad, nval)
 
         # 6. Guarantee every pad's own copper interior and every PREWIRE via center is passable for its own net,
         # AND forbid via-in-SMD-pad (stamp WALL on stat_via over every SMD pad not in VIA_IN_PAD_OK)
@@ -422,8 +429,12 @@ class FastRouter:
                         self.routed_tracks[nid].append((run_L, [sp, p0], w))
                     first_seg = False
                 vx, vy = mm(x), mm(y)
-                self.routed_vias[nid].append((vx, vy))
-                self.lib.router_dyn_via(self.r, x, y, self.tv_rad, self.vv_rad, nval, +1)
+                # Reuse existing same-net via if A* transitions at an existing via center (prevents holes_co_located)
+                existing_v = (any(math.hypot(vx - ox, vy - oy) < 0.08 for ox, oy in self.routed_vias[nid]) or
+                              any(nn == self.net_names[nid] and math.hypot(vx - ox, vy - oy) < 0.08 for nn, ox, oy in PREWIRE['vias']))
+                if not existing_v:
+                    self.routed_vias[nid].append((vx, vy))
+                    self.lib.router_dyn_via(self.r, x, y, self.tv_rad, self.vv_rad, nval, +1)
                 run_L = L
                 run_pts = [(x, y)]
             else:
