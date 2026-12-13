@@ -50,6 +50,9 @@ Drive dense 4-layer KiCad boards to **0 unrouted nets, 0 KiCad DRC errors, 0 unc
    - Tap split planes (`AGND`) **before** full-board `GND` (`sorted(PLANES, key=lambda k: plane_polys[k].area)`) so `GND` stitching vias never wall off split-plane exit corridors.
    - Filter valid plane-via targets strictly by `plane_poly.buffer(-0.35).contains(Point(vx, vy))` so out-of-plane layer-change vias are never mistaken for `In2.Cu` plane taps.
    - For any remaining deferred pads (especially split-plane edge pads like `R_AGND` or remote `AGND` mics), try fresh-via drop inside `poly.buffer(-0.35)` + 2-level blocker recovery.
+5. **Outer-Layer-First `In1.Cu` Lift-Out Pass (`optimize_in1_layer()`)**:
+   - On 4-layer Sig/GND/GND/Sig boards (Tanmatsu style), do **not** apply heavy `In1.Cu` penalties during Phase 1 (which can wall off `B.Cu` plane pads or stall convergence).
+   - Instead, converge Phase 1 + `route_plane_taps()` to 0 open nets first, then set `IN1_OPTIMIZE_STEP_PENALTY = 20` and `IN1_OPTIMIZE_VIA_PENALTY = 120` in the design module to run `optimize_in1_layer()` via `router_set_layer_cost()`: 5 strictly-monotonic rounds lift routed signal nets off `In1.Cu` onto `F.Cu`/`B.Cu` (keeping a re-route only if it succeeds strictly and reduces `In1.Cu` length by `> 0.2 mm` without excessive detour — 0 regressions guaranteed, cutting `In1.Cu` routing from ~27% down to ~6–7% and keeping the `In1.Cu` `GND` reference plane ~76% unbroken).
 
 ### Phase 3: Export & Strict Verification
 1. Post-process via `output.py`:

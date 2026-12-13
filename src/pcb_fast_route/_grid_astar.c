@@ -51,6 +51,8 @@ typedef struct {
     int heap_len;
     int32_t *heap_f;
     int32_t *heap_idx;
+    int layer_step_cost[8];
+    int layer_via_cost[8];
 } Router;
 
 Router *router_create(int W, int H, int nL) {
@@ -59,6 +61,7 @@ Router *router_create(int W, int H, int nL) {
     r->W = W; r->H = H; r->nL = nL;
     r->HW = W * H;
     r->N = nL * r->HW;
+    r->layer_step_cost[2] = 1;
     r->stat_trk  = (uint16_t *)calloc((size_t)r->N, sizeof(uint16_t));
     r->dyn_cnt   = (uint16_t *)calloc((size_t)r->N, sizeof(uint16_t));
     r->dyn_sum   = (uint32_t *)calloc((size_t)r->N, sizeof(uint32_t));
@@ -253,6 +256,13 @@ void router_dyn_via(Router *r, int cx, int cy, int trk_rad, int via_rad, uint16_
     if (cx >= 0 && cx < r->W && cy >= 0 && cy < r->H) {
         if (delta > 0) r->via_exact[cy * r->W + cx] = net_val;
         else if (r->via_exact[cy * r->W + cx] == net_val) r->via_exact[cy * r->W + cx] = 0;
+    }
+}
+
+void router_set_layer_cost(Router *r, int layer, int step_extra, int via_extra) {
+    if (layer >= 0 && layer < 8) {
+        r->layer_step_cost[layer] = step_extra;
+        r->layer_via_cost[layer] = via_extra;
     }
 }
 
@@ -495,7 +505,7 @@ int router_astar(Router *r, uint16_t net_val,
                 extra_cost += r->hist[nidx];
             }
 
-            int step = DC[d] + LCOST[L] + extra_cost;
+            int step = DC[d] + (L < 8 ? r->layer_step_cost[L] : LCOST[L]) + extra_cost;
             /* Gentle Manhattan HV bias: F.Cu (L0) prefers Y (vertical), In1.Cu (L2) prefers X (horizontal) */
             if (L == 0 && (d == 0 || d == 4)) step += 2;
             else if (L == 2 && (d == 2 || d == 6)) step += 2;
@@ -537,7 +547,7 @@ int router_astar(Router *r, uint16_t net_val,
                     if (st != 0 && st != net_val) continue;
                     if (strict && has_foreign(r->dyn_cnt, r->dyn_sum, r->dyn_sq, nidx, net_val)) continue;
                 }
-                int32_t ng = cg + via_cost + via_soft + r->hist[nidx];
+                int32_t ng = cg + via_cost + via_soft + (nL < 8 ? r->layer_via_cost[nL] : 0) + r->hist[nidx];
                 if (r->vis_epoch[nidx] != ep || ng < r->g_score[nidx]) {
                     r->vis_epoch[nidx] = ep;
                     r->g_score[nidx] = ng;

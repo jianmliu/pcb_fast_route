@@ -66,6 +66,7 @@ def _load_lib():
     lib.router_dyn_seg.argtypes = [vp, i32, i32, i32, i32, i32, i32, i32, u16, i32]
     lib.router_dyn_via.argtypes = [vp, i32, i32, i32, i32, u16, i32]
     lib.router_bump_hist.argtypes = [vp, i32, i32, i32, i32, i32]
+    lib.router_set_layer_cost.argtypes = [vp, i32, i32, i32]
     lib.router_via_free.argtypes = [vp, i32, i32, u16]
     lib.router_via_free.restype = i32
     lib.router_update_hist.argtypes = [vp, i32]
@@ -191,6 +192,10 @@ class FastRouter:
 
         self.routed_tracks = collections.defaultdict(list)  # nid -> [(L, pts_mm, w)]
         self.routed_vias = collections.defaultdict(list)    # nid -> [(x_mm, y_mm)]
+        _in1_step = int(getattr(D, 'IN1_STEP_PENALTY', 1))
+        _in1_via = int(getattr(D, 'IN1_VIA_PENALTY', 0))
+        if _in1_step != 1 or _in1_via != 0:
+            self.lib.router_set_layer_cost(self.r, 2, _in1_step, _in1_via)
         self._build_static()
 
     def _stamp_mask(self, xs, ys, layers, val, is_via=False):
@@ -732,6 +737,19 @@ class FastRouter:
     def route_plane_taps(self):
         """Connect SMD pads of PLANES nets (GND, AGND) directly to In2.Cu with short fanout stubs + vias."""
         t0 = time.time()
+        # Temporarily relax In1.Cu step/via penalty during plane tapping so out-of-plane
+        # return paths (e.g. remote AGND mics) and Pass-2 blocker re-routes can close cleanly.
+        in1_step = int(getattr(D, 'IN1_STEP_PENALTY', 1))
+        in1_via = int(getattr(D, 'IN1_VIA_PENALTY', 0))
+        if in1_step != 1 or in1_via != 0:
+            self.lib.router_set_layer_cost(self.r, 2, 1, 0)
+        try:
+            return self._route_plane_taps_inner(t0)
+        finally:
+            if in1_step != 1 or in1_via != 0:
+                self.lib.router_set_layer_cost(self.r, 2, in1_step, in1_via)
+
+    def _route_plane_taps_inner(self, t0):
         plane_polys = {}
         for n in PLANES:
             sh = PLANE_SHAPES.get(n)
@@ -800,7 +818,7 @@ class FastRouter:
                             for tx, ty in tpts[::max(1, len(tpts) // 4)]:
                                 if math.hypot(tx - p.x, ty - p.y) < 12.0:
                                     tgts.append((tL, gx(tx), gy(ty)))
-                        m_it = 250000 if poly.contains(pt) else 1500000
+                        m_it = 250000 if poly.contains(pt) else 4000000
                         path = self._run_astar(nid, srcs, tgts, strict=1, max_iter=m_it)
                         if path is not None:
                             self._add_path(nid, path, TRACK_W)
@@ -823,14 +841,14 @@ class FastRouter:
                     for tx, ty in tpts[::max(1, len(tpts) // 6)]:
                         if math.hypot(tx - p.x, ty - p.y) < 30.0:
                             tgts.append((tL, gx(tx), gy(ty)))
-                path = self._run_astar(nid, srcs, tgts, strict=1, max_iter=1500000)
+                path = self._run_astar(nid, srcs, tgts, strict=1, max_iter=3000000)
                 if path is not None:
                     self._add_path(nid, path, TRACK_W)
                     tapped += 1
                     continue
-                probe = self._run_astar(nid, srcs, tgts, strict=0, rip_cost=200, via_cost=260, max_iter=800000)
+                probe = self._run_astar(nid, srcs, tgts, strict=0, rip_cost=200, via_cost=260, max_iter=2000000)
                 if probe is None:
-                    probe = self._run_astar(nid, srcs, tgts, strict=0, rip_cost=60, via_cost=180, max_iter=1000000)
+                    probe = self._run_astar(nid, srcs, tgts, strict=0, rip_cost=60, via_cost=180, max_iter=3000000)
                 if probe is None:
                     still_failed.append((n, nid, p, srcs, px, py))
                     continue
@@ -909,6 +927,63 @@ class FastRouter:
                 break
         print(f'Plane pad taps: {tapped} tapped, {len(failed)} deferred to pour ({time.time() - t0:.2f}s)')
         return [(n, p.ref, p.pin) for n, _, p, *_ in failed]
+
+    def optimize_in1_layer(self, step_penalty=20, via_penalty=120, rounds=5, max_detour_mm=25.0):
+        """Strictly-monotonic Phase-2 outer-layer-first pass: lifts routed signal nets off In1.Cu
+        onto F.Cu/B.Cu under high In1.Cu step/via penalties, keeping a re-route only if it succeeds
+        strictly and reduces In1.Cu trace length by > 0.2 mm without excessive detour (0 regressions)."""
+        t0 = time.time()
+        def _net_lens(nid):
+            in1_l = tot_l = 0.0
+            for lay, pts, _ in self.routed_tracks.get(nid, ()):
+                seg_l = sum(math.hypot(x2 - x1, y2 - y1) for (x1, y1), (x2, y2) in zip(pts, pts[1:]))
+                tot_l += seg_l
+                if lay == 2:
+                    in1_l += seg_l
+            return in1_l, tot_l
+
+        prev_step = int(getattr(D, 'IN1_STEP_PENALTY', 1))
+        prev_via = int(getattr(D, 'IN1_VIA_PENALTY', 0))
+        self.lib.router_set_layer_cost(self.r, 2, int(step_penalty), int(via_penalty))
+        total_saved = 0.0
+        try:
+            for rnd in range(1, rounds + 1):
+                cands = []
+                for nid in self.routed_tracks:
+                    if self.net_names[nid] in PLANES:
+                        continue
+                    in1_l, _ = _net_lens(nid)
+                    if in1_l > 0.05:
+                        cands.append((in1_l, nid))
+                cands.sort(reverse=True)
+                lifted = 0
+                saved_mm = 0.0
+                for old_in1, nid in cands:
+                    _, old_tot = _net_lens(nid)
+                    snap_tr = list(self.routed_tracks[nid])
+                    snap_vi = list(self.routed_vias[nid])
+                    self._stamp_net(nid, -1)
+                    self.routed_tracks[nid] = []
+                    self.routed_vias[nid] = []
+                    ok = self.route_net(nid, max_iter=1500000)
+                    new_in1, new_tot = _net_lens(nid) if ok else (old_in1, old_tot)
+                    if ok and (old_in1 - new_in1) > 0.2 and (new_tot - old_tot) < max_detour_mm:
+                        lifted += 1
+                        saved_mm += (old_in1 - new_in1)
+                    else:
+                        self._stamp_net(nid, -1)
+                        self.routed_tracks[nid] = snap_tr
+                        self.routed_vias[nid] = snap_vi
+                        self._stamp_net(nid, +1)
+                total_saved += saved_mm
+                rem_in1 = sum(_net_lens(nid)[0] for nid in self.routed_tracks)
+                print(f'In1.Cu lift-out round {rnd}: lifted {lifted}/{len(cands)} nets '
+                      f'(-{saved_mm:.1f}mm -> {rem_in1:.1f}mm remaining, {time.time() - t0:.1f}s)')
+                if lifted == 0:
+                    break
+        finally:
+            self.lib.router_set_layer_cost(self.r, 2, prev_step, prev_via)
+        return total_saved
 
     def _finish_stragglers(self, failed, order, t0):
         """2-level tree rip-up pass for the final ~20 stragglers: strictly monotonic (0 regressions)."""
@@ -1429,6 +1504,13 @@ class FastRouter:
 
         # 3. Plane pad taps (GND / AGND -> In2.Cu)
         self.route_plane_taps()
+
+        # 3b. Optional Phase-2 strictly-monotonic In1.Cu lift-out pass (outer-layer-first optimization)
+        opt_step = int(getattr(D, 'IN1_OPTIMIZE_STEP_PENALTY', 1))
+        opt_via = int(getattr(D, 'IN1_OPTIMIZE_VIA_PENALTY', 0))
+        if opt_step > 1 or opt_via > 0:
+            self.optimize_in1_layer(step_penalty=opt_step, via_penalty=opt_via,
+                                    rounds=int(getattr(D, 'IN1_OPTIMIZE_ROUNDS', 5)))
 
         # 4. Assemble final tracks & vias (PREWIRE + routed) for output.py / kicad_export.py
         tracks = []
