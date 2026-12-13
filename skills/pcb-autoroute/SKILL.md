@@ -38,7 +38,7 @@ Drive dense 4-layer KiCad boards to **0 unrouted nets, 0 KiCad DRC errors, 0 unc
    - Board outline & cutout clearance: `0.40 mm` tracks, `0.55 mm` vias.
    - NPTH hole clearance: `d / 2 + 0.32 + copper_radius`.
    - SMD via-in-pad keepout: `VIA_D / 2 + 0.10` (`WALL` on `stat_via`).
-   - **High-speed reference-plane protection (`In1.Cu` GND under `F.Cu` diff pairs)**: stamp `rv_ref = VIA_D / 2 + zone_clearance + 0.05` (`0.60 mm` for `0.50/0.30 mm` vias + `0.30 mm` zone clearance) as `WALL` on `stat_via` along every `F.Cu` differential pair (`DSI`, `CSI`, `USB`) so foreign via `In1.Cu` antipads (`0.55 mm`) never notch the reference plane.
+   - **High-speed reference-plane protection (`In1.Cu` GND under `F.Cu` diff pairs & SDMMC)**: reserve `LAYER_KEEPOUTS` on `In1.Cu` for **all** high-speed corridors (`DSI`, `CSI`, `USB` including `U_ESD -> J_USB` tail, and `SDMMC`), and enforce `VIA_KEEPOUTS` / `REF_VIA = 0.85 mm` (`0.55 mm` antipad + `0.30 mm` `3h` margin) on `stat_via` (stamped with `GND`'s net ID so `GND` stitching vias are still allowed with zero antipad while all foreign vias stay `>= 0.85 mm` away).
 2. **Pre-Passes**:
    - Deterministic QFN & fine-pitch connector (`J_Q5`) surface fanout on `B.Cu` (no vias).
    - Minimal targeted plane pre-taps ONLY for ultra-tight connector rows (e.g. `J_Q5` `GND`, `rad >= 0.85 mm`) — never pre-tap all 200 plane pads before signal routing (creates immovable obstacles).

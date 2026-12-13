@@ -271,6 +271,10 @@ class FastRouter:
             if len(lays) == NL:
                 xs, ys = _rasterize_poly(ko, VIA_D / 2.0 + CLR)
                 self._stamp_mask(xs, ys, (0,), WALL, is_via=True)
+        _gnd_nval = (self.NID['GND'] + 1) if 'GND' in self.NID else WALL
+        for ko in getattr(D, 'VIA_KEEPOUTS', []):
+            xs, ys = _rasterize_poly(ko, 0.0)
+            self._stamp_mask(xs, ys, (0,), _gnd_nval, is_via=True)
 
         # 4. Pads: stamp clearance halos first, then ensure each pad's own center cell is owned by its net
         pad_trk_pad = TRACK_W / 2.0 + CLR          # 0.150 mm (exact DRC clearance)
@@ -309,14 +313,15 @@ class FastRouter:
             nval = self.NID[n] + 1
             rt = int(math.ceil((tw / 2.0 + TRACK_W / 2.0 + CLR + 0.01) / GRID))
             rv = int(math.ceil((tw / 2.0 + self.via_keep_mm + 0.015) / GRID))
-            # Protect In1.Cu GND reference continuity under F.Cu differential pairs:
-            # keep foreign vias >= (VIA_D/2 + zone_clr 0.30 + 0.05 = 0.60 mm) from centerline so 0.55 mm antipads never notch it.
-            rv_ref = int(math.ceil((VIA_D / 2.0 + 0.30 + 0.05) / GRID)) if (L == 0 and n in _diff_nets) else 0
+            # Protect In1.Cu GND reference continuity under F.Cu differential pairs and SDMMC:
+            # default >= (VIA_D/2 + zone_clr 0.30 + 0.05 = 0.60 mm), or D.REF_VIA (e.g. 0.85 mm for 3h ±0.30 mm).
+            _ref_via_mm = float(getattr(D, 'REF_VIA', VIA_D / 2.0 + 0.30 + 0.05))
+            rv_ref = int(math.ceil(_ref_via_mm / GRID)) if (L == 0 and (n in _diff_nets or n.startswith('SD_'))) else 0
             for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
                 self.lib.router_stamp_stat_seg(self.r, L, gx(x0), gy(y0), gx(x1), gy(y1), rt, nval, 0)
                 self.lib.router_stamp_stat_seg(self.r, 0, gx(x0), gy(y0), gx(x1), gy(y1), rv, nval, 1)
                 if rv_ref:
-                    self.lib.router_stamp_stat_seg(self.r, 0, gx(x0), gy(y0), gx(x1), gy(y1), rv_ref, WALL, 1)
+                    self.lib.router_stamp_stat_seg(self.r, 0, gx(x0), gy(y0), gx(x1), gy(y1), rv_ref, _gnd_nval, 1)
         for n, vx, vy in PREWIRE['vias']:
             nval = self.NID[n] + 1
             for L in (0, 1, 2):
@@ -664,9 +669,12 @@ class FastRouter:
         probe_ls = {}
         for L, x, y in path:
             probe_ls.setdefault(L, []).append((mm(x), mm(y)))
-        probe_geoms = {L: LineString(pts).buffer(TRACK_W + CLR + 0.05) if len(pts) > 1 else Point(pts[0]).buffer(TRACK_W + CLR + 0.05)
+        _w_net = max(TRACK_W, route.width(self.net_names[nid]))
+        _pg_buf = _w_net + CLR + 0.10
+        _via_buf = max(VIA_D + CLR, VIA_DRILL + self.hole_h2h) + 0.05
+        probe_geoms = {L: LineString(pts).buffer(_pg_buf) if len(pts) > 1 else Point(pts[0]).buffer(_pg_buf)
                        for L, pts in probe_ls.items()}
-        probe_all = LineString([(mm(x), mm(y)) for _, x, y in path]).buffer(VIA_D / 2.0 + TRACK_W / 2.0 + CLR + 0.05) if len(path) > 1 else Point(mm(path[0][1]), mm(path[0][2])).buffer(VIA_D)
+        probe_all = LineString([(mm(x), mm(y)) for _, x, y in path]).buffer(_via_buf) if len(path) > 1 else Point(mm(path[0][1]), mm(path[0][2])).buffer(_via_buf)
         blockers = set()
         for other_nid, trks in self.routed_tracks.items():
             if other_nid == nid:
@@ -1228,7 +1236,7 @@ class FastRouter:
                 if nid in seen:
                     continue
                 seen.add(nid)
-                if self.route_net(nid, max_iter=500000 if lap <= 15 else 1000000):
+                if self.route_net(nid, max_iter=500000 if lap <= 15 else 1800000):
                     continue
                 comps_before = len(self._net_components(nid))
                 blockers, probe, pgeoms, pall = self._find_blockers(nid)
@@ -1246,13 +1254,13 @@ class FastRouter:
                         self.lib.router_bump_hist(self.r, L, x, y, 2, 15)
                 for b in blockers:
                     self._rip_intersecting(b, pgeoms, pall)
-                ok_self = self.route_net(nid, max_iter=600000 if lap <= 15 else 1200000)
+                ok_self = self.route_net(nid, max_iter=600000 if lap <= 15 else 2000000)
                 comps_after = len(self._net_components(nid))
                 improved_self = ok_self or (comps_after < comps_before)
                 broken_b = []
                 allow_broken = max_broken if ok_self else (1 if lap <= 20 else 0)
                 if improved_self:
-                    b_iter = 350000 if lap <= 15 else 600000
+                    b_iter = 350000 if lap <= 15 else 1000000
                     for b in blockers:
                         if not self.route_net(b, max_iter=b_iter):
                             broken_b.append(b)
