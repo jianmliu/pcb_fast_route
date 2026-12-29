@@ -23,25 +23,49 @@ import time
 import numpy as np
 from shapely.geometry import LineString, Point, Polygon, box as sbox
 
-import route  # loads PCB_DESIGN
+try:
+    import route  # loads PCB_DESIGN when invoked in a board workspace
+except ModuleNotFoundError:
+    route = None
 
 GRID = 0.05  # mm per grid cell (0.35 mm QFN pitch = 7 cells, 0.10 mm track = 2 cells)
-D = route.D
-BOARD_W, BOARD_H = route.BOARD_W, route.BOARD_H
-W = int(round(BOARD_W / GRID)) + 1
-H = int(round(BOARD_H / GRID)) + 1
 NL = 3  # 0=F.Cu, 1=B.Cu, 2=In1.Cu (In2.Cu is solid GND/AGND plane)
 LNAME_TO_IDX = {'F.Cu': 0, 'B.Cu': 1, 'In1.Cu': 2}
-# output.py / kicad_export.py layer indices: 0=F.Cu, 1=B.Cu, 2=In1.Cu, 3=In2.Cu (matches!)
-
-CLR = route.CLR
-TRACK_W = route.TRACK_W
-VIA_D, VIA_DRILL = route.VIA_D, route.VIA_DRILL
-PLANES = getattr(D, 'PLANES', {})
-PLANE_SHAPES = getattr(D, 'PLANE_SHAPES', {})
-PREWIRE = getattr(D, 'PREWIRE', {'tracks': [], 'vias': []})
-VIA_IN_PAD_OK = getattr(D, 'VIA_IN_PAD_OK', set())
+# output.py / kicad_export.py layer indices: 0=F.Cu, 1=B.Cu, 1=In1.Cu->2, 3=In2.Cu (matches!)
 WALL = 0xFFFF
+
+D = None
+BOARD_W = BOARD_H = 0.0
+W = H = 1
+CLR = 0.10
+TRACK_W = 0.10
+VIA_D, VIA_DRILL = 0.50, 0.30
+PLANES = {}
+PLANE_SHAPES = {}
+PREWIRE = {'tracks': [], 'vias': []}
+VIA_IN_PAD_OK = set()
+
+
+def bind_route(route_mod):
+    """Bind or re-bind a board `route` module (used automatically at startup and in unit tests)."""
+    global route, D, BOARD_W, BOARD_H, W, H, CLR, TRACK_W, VIA_D, VIA_DRILL
+    global PLANES, PLANE_SHAPES, PREWIRE, VIA_IN_PAD_OK
+    route = route_mod
+    D = route.D
+    BOARD_W, BOARD_H = route.BOARD_W, route.BOARD_H
+    W = int(round(BOARD_W / GRID)) + 1
+    H = int(round(BOARD_H / GRID)) + 1
+    CLR = route.CLR
+    TRACK_W = route.TRACK_W
+    VIA_D, VIA_DRILL = route.VIA_D, route.VIA_DRILL
+    PLANES = getattr(D, 'PLANES', {})
+    PLANE_SHAPES = getattr(D, 'PLANE_SHAPES', {})
+    PREWIRE = getattr(D, 'PREWIRE', {'tracks': [], 'vias': []})
+    VIA_IN_PAD_OK = getattr(D, 'VIA_IN_PAD_OK', set())
+
+
+if route is not None:
+    bind_route(route)
 
 
 def _load_lib():
@@ -152,7 +176,12 @@ def _seg_cells(pts_mm):
 
 
 class FastRouter:
-    def __init__(self):
+    def __init__(self, route_mod=None):
+        if route_mod is not None:
+            bind_route(route_mod)
+        elif route is None:
+            import importlib
+            bind_route(importlib.import_module('route'))
         self.lib = _load_lib()
         self.r = self.lib.router_create(W, H, NL)
         self.buf_cap = 20000
@@ -415,6 +444,20 @@ class FastRouter:
                     best_d, best_p = d, (round(proj.x, 4), round(proj.y, 4))
         return best_p
 
+    def _record_track(self, nid, run_L, pts, w, rt, rv):
+        """Append a routed polyline and immediately register all its segments in the C dynamic grid.
+
+        Unifying normal segments and immediate-via off-grid endpoint snap stubs through one path
+        guarantees exact +1/-1 ref-count symmetry during `_stamp_net(nid, -1)` and `_rip_intersecting`
+        (preventing the sub-grid rollback underflow where foreign copper vanished from `router_via_free`).
+        """
+        if len(pts) < 2:
+            return
+        nval = nid + 1
+        self.routed_tracks[nid].append((run_L, pts, w))
+        for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+            self.lib.router_dyn_seg(self.r, run_L, gx(x0), gy(y0), gx(x1), gy(y1), rt, rv, nval, +1)
+
     def _add_path(self, nid, path_triples, w):
         """Convert C A* output [(L, gx, gy), ...] into tracks + vias, stamp them dynamically."""
         if len(path_triples) < 2:
@@ -434,15 +477,13 @@ class FastRouter:
                         if sp is not None:
                             simp = [sp] + simp
                         first_seg = False
-                    self.routed_tracks[nid].append((run_L, simp, w))
-                    for (x0, y0), (x1, y1) in zip(simp, simp[1:]):
-                        self.lib.router_dyn_seg(self.r, run_L, gx(x0), gy(y0), gx(x1), gy(y1), rt, rv, nval, +1)
+                    self._record_track(nid, run_L, simp, w, rt, rv)
                 elif first_seg:
                     # Path starts with an immediate via on a pad; add tiny stub if pad centre is off-grid
                     p0 = (mm(run_pts[0][0]), mm(run_pts[0][1]))
                     sp = self._snap_endpoint(nid, run_L, p0)
                     if sp is not None:
-                        self.routed_tracks[nid].append((run_L, [sp, p0], w))
+                        self._record_track(nid, run_L, [sp, p0], w, rt, rv)
                     first_seg = False
                 vx, vy = mm(x), mm(y)
                 # Reuse existing same-net via if A* transitions at an existing via center (prevents holes_co_located)
@@ -464,14 +505,12 @@ class FastRouter:
             ep = self._snap_endpoint(nid, run_L, simp[-1])
             if ep is not None:
                 simp = simp + [ep]
-            self.routed_tracks[nid].append((run_L, simp, w))
-            for (x0, y0), (x1, y1) in zip(simp, simp[1:]):
-                self.lib.router_dyn_seg(self.r, run_L, gx(x0), gy(y0), gx(x1), gy(y1), rt, rv, nval, +1)
+            self._record_track(nid, run_L, simp, w, rt, rv)
         elif len(run_pts) == 1:
             p1 = (mm(run_pts[0][0]), mm(run_pts[0][1]))
             ep = self._snap_endpoint(nid, run_L, p1)
             if ep is not None:
-                self.routed_tracks[nid].append((run_L, [p1, ep], w))
+                self._record_track(nid, run_L, [p1, ep], w, rt, rv)
 
     def _run_astar(self, nid, srcs, tgts, strict=1, rip_cost=260, via_cost=380, turn_cost=4, max_iter=800000, extra_rad=0):
         s_arr = (ctypes.c_int32 * (3 * len(srcs)))()
@@ -682,7 +721,10 @@ class FastRouter:
         probe_all = LineString([(mm(x), mm(y)) for _, x, y in path]).buffer(_via_buf) if len(path) > 1 else Point(mm(path[0][1]), mm(path[0][2])).buffer(_via_buf)
         blockers = set()
         for other_nid, trks in self.routed_tracks.items():
-            if other_nid == nid:
+            # Never treat PLANES nets (e.g. pre-tapped GND/AGND stubs) as rip-up blockers:
+            # ripping a plane net and passing it to ordinary route_net() attempts to web-route
+            # hundreds of unconnected plane pads across signal layers before zone fill.
+            if other_nid == nid or self.net_names[other_nid] in PLANES:
                 continue
             hit = False
             for L, pts, w in trks:
@@ -985,6 +1027,96 @@ class FastRouter:
             self.lib.router_set_layer_cost(self.r, 2, prev_step, prev_via)
         return total_saved
 
+    def _net_lower_bound_mm(self, nid):
+        """Prim's octile-distance MST lower bound across all pads and prewire anchors of `nid`."""
+        name = self.net_names[nid]
+        pts = [(p.x, p.y) for p in self.pads if p.net == name]
+        for t in PREWIRE['tracks']:
+            if t[0] == name and t[2]:
+                pts.append(tuple(t[2][0]))
+                pts.append(tuple(t[2][-1]))
+        for n, vx, vy in PREWIRE['vias']:
+            if n == name:
+                pts.append((vx, vy))
+        if len(pts) <= 1:
+            return 0.0
+        n = len(pts)
+        in_t = [False] * n
+        in_t[0] = True
+        def _oct(a, b):
+            dx, dy = abs(a[0] - b[0]), abs(a[1] - b[1])
+            return max(dx, dy) + 0.41421356 * min(dx, dy)
+        best = [_oct(pts[0], pts[i]) for i in range(n)]
+        tot = 0.0
+        for _ in range(n - 1):
+            u = min((i for i in range(n) if not in_t[i]), key=lambda i: best[i], default=-1)
+            if u < 0:
+                break
+            in_t[u] = True
+            tot += best[u]
+            for i in range(n):
+                if not in_t[i]:
+                    d = _oct(pts[u], pts[i])
+                    if d < best[i]:
+                        best[i] = d
+        return tot
+
+    def optimize_detours(self, detour_ratio=1.35, min_saving_mm=3.0, via_equiv_mm=2.5, rounds=3):
+        """Strictly-monotonic post-route detour & excess-via shortening pass.
+
+        Early rip-up laps often leave frozen detours (2x-10x longer than the open path available once
+        neighboring nets settle). Compares each routed signal net's effective length (`mm + via_equiv_mm * vias`)
+        to its octile MST lower bound, rips & re-routes strictly (`strict=1`), and commits ONLY if the net stays
+        fully connected, `In1.Cu` length does not grow, and effective length shrinks by >= `min_saving_mm`.
+        """
+        t0 = time.time()
+        def _metrics(nid):
+            tot_l = in1_l = 0.0
+            for lay, pts, _ in self.routed_tracks.get(nid, ()):
+                seg_l = sum(math.hypot(x2 - x1, y2 - y1) for (x1, y1), (x2, y2) in zip(pts, pts[1:]))
+                tot_l += seg_l
+                if lay == 2:
+                    in1_l += seg_l
+            nv = len(self.routed_vias.get(nid, ()))
+            return tot_l, in1_l, nv, tot_l + via_equiv_mm * nv
+
+        total_saved = 0.0
+        for rnd in range(1, rounds + 1):
+            cands = []
+            for nid in list(self.routed_tracks):
+                if self.net_names[nid] in PLANES or not self.routed_tracks[nid]:
+                    continue
+                tot_l, _, nv, eff = _metrics(nid)
+                lb = max(1.0, self._net_lower_bound_mm(nid))
+                if eff > lb * detour_ratio and (eff - lb) >= min_saving_mm:
+                    cands.append((eff - lb, nid))
+            cands.sort(reverse=True)
+            improved = 0
+            saved_rnd = 0.0
+            for _, nid in cands:
+                old_tot, old_in1, old_nv, old_eff = _metrics(nid)
+                snap_tr = list(self.routed_tracks[nid])
+                snap_vi = list(self.routed_vias[nid])
+                self._stamp_net(nid, -1)
+                self.routed_tracks[nid] = []
+                self.routed_vias[nid] = []
+                ok = self.route_net(nid, max_iter=1500000, strict=1)
+                new_tot, new_in1, new_nv, new_eff = _metrics(nid) if ok else (old_tot, old_in1, old_nv, old_eff)
+                if ok and new_in1 <= old_in1 + 0.05 and (old_eff - new_eff) >= min_saving_mm:
+                    improved += 1
+                    saved_rnd += (old_eff - new_eff)
+                else:
+                    self._stamp_net(nid, -1)
+                    self.routed_tracks[nid] = snap_tr
+                    self.routed_vias[nid] = snap_vi
+                    self._stamp_net(nid, +1)
+            total_saved += saved_rnd
+            print(f'Detour shorten round {rnd}: shortened {improved}/{len(cands)} nets '
+                  f'(-{saved_rnd:.1f}mm eff, {time.time() - t0:.1f}s)')
+            if improved == 0:
+                break
+        return total_saved
+
     def _finish_stragglers(self, failed, order, t0):
         """2-level tree rip-up pass for the final ~20 stragglers: strictly monotonic (0 regressions)."""
         for rnd in range(1, 5):
@@ -1097,7 +1229,12 @@ class FastRouter:
         Escapes outer-ring pads of U_P4, U_ADC, U_DAC, U_KBD, U_CHG on B.Cu to wide-pitched fanned tips
         before general routing so early passing traces cannot trap fine-pitch QFN pins."""
         t0 = time.time()
-        qfn_refs = ('U_P4', 'U_ADC', 'U_DAC', 'U_KBD', 'U_CHG', 'J_Q5')
+        qfn_refs = getattr(D, 'QFN_FANOUT_REFS', None)
+        if qfn_refs is None:
+            # Auto-detect fine-pitch SMD ICs/connectors (>= 8 small outer pads) + legacy defaults
+            by_ref = collections.Counter(p.ref for p in self.pads if p.drill < 0 and max(p.w, p.h) < 1.5)
+            qfn_refs = tuple(sorted(set(('U_P4', 'U_ADC', 'U_DAC', 'U_KBD', 'U_CHG', 'J_Q5')) |
+                                    {r for r, cnt in by_ref.items() if cnt >= 12}))
         pre_tr_B = [LineString(t[2]).buffer(0.10) for t in PREWIRE['tracks'] if t[1] == 1]
         pre_vi = [Point(vx, vy).buffer(VIA_D / 2.0 + 0.10) for _, vx, vy in PREWIRE['vias']]
         fanned = 0
@@ -1151,7 +1288,7 @@ class FastRouter:
         """Short local GND plane-tap pre-pass ONLY for fine-pitch connector J_Q5 before signal routing
         can wall off its south row (5 vias total — zero congestion impact on the rest of the board)."""
         t0 = time.time()
-        only_refs = {'J_Q5'}
+        only_refs = set(getattr(D, 'PRE_TAP_REFS', {'J_Q5'}))
         plane_polys = {}
         for n in PLANES:
             sh = PLANE_SHAPES.get(n)
@@ -1511,6 +1648,14 @@ class FastRouter:
         if opt_step > 1 or opt_via > 0:
             self.optimize_in1_layer(step_penalty=opt_step, via_penalty=opt_via,
                                     rounds=int(getattr(D, 'IN1_OPTIMIZE_ROUNDS', 5)))
+
+        # 3c. Optional Phase-2b strictly-monotonic detour & excess-via shortening pass
+        if getattr(D, 'OPTIMIZE_DETOURS', False):
+            self.optimize_detours(
+                detour_ratio=float(getattr(D, 'DETOUR_RATIO', 1.35)),
+                min_saving_mm=float(getattr(D, 'DETOUR_MIN_SAVING_MM', 3.0)),
+                rounds=int(getattr(D, 'DETOUR_ROUNDS', 3)),
+            )
 
         # 4. Assemble final tracks & vias (PREWIRE + routed) for output.py / kicad_export.py
         tracks = []

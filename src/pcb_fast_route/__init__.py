@@ -1,9 +1,9 @@
-"""pcb-fast-route: C-accelerated 45-degree Grid A* PCB autorouter & SA placement optimizer."""
+"""pcb-fast-route: C-accelerated 45-degree Grid A* PCB autorouter, SA placer, and post-route engineering/DFM gates."""
 import ctypes
 import os
 import subprocess
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 PKG_DIR = os.path.dirname(os.path.abspath(__file__))
 C_SRC = os.path.join(PKG_DIR, "_grid_astar.c")

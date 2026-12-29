@@ -1,70 +1,61 @@
 ---
 name: pcb-autoroute
-description: End-to-end 4-layer PCB placement optimization, C-accelerated 45-degree Grid A* autorouting, and strict KiCad DRC convergence (0 errors, 0 unconnected, 0 SMD via-in-pad). Use when placing or autorouting dense 4-layer KiCad PCBs (e.g. JLC04121H-3313 stackup, split GND/AGND planes, locked MIPI/USB/SDMMC prewires, QFN/BGA fanouts) or diagnosing stubborn unrouted nets and KiCad DRC violations.
+description: End-to-end 4-layer PCB placement optimization, C-accelerated 45-degree Grid A* autorouting, post-route 2D-Laplace PDN/SI/detour/crosstalk engineering verification, opportunistic DFM track widening, and JLCPCB SMT/CPL/drill sign-off. Use when placing, autorouting, post-processing, or auditing dense KiCad PCBs to 0 unrouted nets, 0 DRC errors, 0 silent SI/PDN flaws, and 0 JLCPCB assembly hazards.
 ---
 
-# PCB Placement & C-Accelerated Autorouting Skill
+# PCB Placement, C-Accelerated Autorouting & Post-Route Engineering/DFM Skill
 
-Drive dense 4-layer KiCad boards to **0 unrouted nets, 0 KiCad DRC errors, 0 unconnected items, and 0 SMD via-in-pad violations** without relaxing fab rules or resorting to paid via-in-pad.
+Drive dense 4-layer KiCad boards (`JLC04161H-3313` / `JLC04121H-3313`) not only to **0 unrouted nets, 0 KiCad DRC errors, 0 unconnected items, and 0 SMD via-in-pad violations**, but also through **post-route electrical/SI engineering checks (`pdn_check`, `eng_check`) and JLCPCB SMT/CPL/drill manufacturing sign-off (`cpl_check`)**.
 
 ## Core Principles
 
 1. **Physics & Channel Conservation First**:
-   - Before tuning router heuristics, check whether the package pitch + via geometry physically fits on 4 layers.
-   - Example: a 104-pin `0.35 mm`-pitch QFN without via-in-pad hits a hard ~21–24 net channel-conservation floor on 4 layers (`JLC04121H-3313`, `0.40/0.20 mm` vias). A module/castellated or `>= 0.40 mm`-pitch layout has no such floor and reaches **0 / 0** cleanly once local corridors are opened.
-2. **Use JLC No-Fee `0.50 / 0.30 mm` Vias on 4-Layer Boards**:
-   - Any via drill `< 0.30 mm` (`0.25` / `0.20 mm`) triggers JLC's high-precision class (+\$38 on 5 pcs: small-via fee + mandatory 4-wire Kelvin test + TG155).
-   - `0.45 / 0.30 mm` vias only have a `0.075 mm` annular ring -> triggers `hole_clearance` violations (`0.075 + 0.10 = 0.175 < 0.20 mm`).
-   - **`0.50 / 0.30 mm`** vias stay in JLC's no-fee `0.30 mm` drill class AND have a `0.10 mm` annular ring (`0.60 - 0.15 - 0.25 = 0.20 mm` exact `hole_clearance`) -> **0 `hole_clearance` errors** under strict JLC 4-layer rules.
-3. **Zero SMD Via-in-Pad (`m = VIA_D / 2 + 0.10`)**:
-   - Keep routed via centers at least `VIA_D / 2 + 0.10 mm` (`0.30 mm` for `0.40 mm` vias) from every SMD pad edge (re-stamping only explicit `VIA_IN_PAD_OK` thermal/exposed-pad prewire vias).
-   - Give passives `>= 0.45 mm` courtyard margin in placement so a `0.40 mm` via + `0.10 mm` clearance on both sides (`0.60 mm` total) can legally drop between adjacent passives.
-4. **Never Seal Corridors with Keepouts**:
-   - Check that antenna keepouts (`ANT`), flex slots, and split-plane isolation bands (`GAP_BAND`) do not overlap or pinch below `3–4 mm`.
-   - Keep **all** auto-placed parts (including `AUDIO_PARTS`) out of `GAP_BAND` so pads never land on top of a 3-layer keepout wall.
-   - Anchor `AGND_PARTS` inside `AUDIO_REGION` during placement so they never drift 30+ mm into digital ground.
+   - Check package pitch + via geometry before tuning heuristics: a 104-pin `0.35 mm`-pitch bare-chip QFN without via-in-pad hits a physical ~21–24 net escape floor on 4 layers, whereas castellated modules or `>= 0.40 mm`-pitch QFNs converge cleanly to **0 / 0** in 2–3 minutes once corridors are open.
+2. **Use JLC No-Fee `0.50 / 0.30 mm` Vias & `JLC04161H-3313` Stackup**:
+   - Any via drill `< 0.30 mm` (`0.20` / `0.25 mm`) triggers JLC's high-precision surcharge (+\$38 on 5 pcs).
+   - `0.45 / 0.30 mm` vias only leave a `0.075 mm` annular ring -> `hole_clearance` violations (`0.075 + 0.10 = 0.175 < 0.20 mm`).
+   - **`0.50 / 0.30 mm`** vias stay in JLC's no-fee `0.30 mm` drill class with a `0.10 mm` annular ring (`0.20 mm` exact `hole_clearance`). On `1.6 mm` 4-layer impedance boards, specify **`JLC04161H-3313`** (not `3313A`).
+3. **Zero Open Vias in SMD Signal Pads (`m = VIA_D / 2 + 0.10`)**:
+   - Open holes in non-thermal SMD signal/module pads wick solder away during reflow unless paid VIPPO/POFV is ordered. Keep routed via centers `>= VIA_D / 2 + 0.10 mm` outside all SMD pads (exempting only QFN exposed thermal pads).
+4. **Grid Stamp/Unstamp Symmetry & Plane Protection in Rip-Up**:
+   - Every track segment and off-grid endpoint snap stub written during `_add_path()` must be stamped (`+1`) identically to `_stamp_net(-1)` so rip-up rollbacks never underflow overlapping multi-net clearance halos.
+   - Pre-tapped `PLANES` nets (`GND`, `AGND`) must never enter `_find_blockers()` or ordinary web `route_net()`.
+5. **KiCad DRC `0/0/0` Is Necessary, Never Sufficient**:
+   - Boards with `0` DRC errors routinely fail on `150–200 mΩ` thin supply feeds, `7–9 mm` decoupling loops, `In2.Cu` ground-plane cuts, analog/clock parallel crosstalk, `0.100 mm` JLC DFM warnings, 180°-flipped symmetric CPL parts, inward-facing edge connectors, or merged `PTH`/`NPTH` drill files. Always run Phase 3 & Phase 4 gates before generating order archives.
 
-## Standard Workflow
+## Standard 4-Phase Workflow
 
 ### Phase 1: Placement (`fast_place.py` / scripted placement)
-1. Reserve fanout collars around fine-pitch QFNs (`0.65–0.85 mm`) and locked high-speed prewire corridors (`DSI`, `CSI`, `USB`, `SDMMC`).
-2. Reserve `GAP_BAND` on the placement occupancy grid so no part pad sits on the isolation slot.
-3. Use `>= 0.45 mm` courtyard spacing between passives for legal `0.40 mm` via landing pockets.
-4. If optimizing an existing placement, run `fast_place.py` (SA optimizer minimizing MST wirelength + ratsnest crossings + QFN front-fanout halo + 2D congestion + decap distance, with hard `PIN_TARGETS` and `0.30 mm` board-edge pad clearance).
-5. Verify pre-route KiCad DRC reports **0 violations** before routing.
+1. Reserve `0.65–1.00 mm` fanout halos around fine-pitch QFNs/connectors and locked high-speed prewires (`DSI`, `CSI`, `USB`, `SDMMC`).
+2. Keep **all** parts out of split-plane isolation bands (`GAP_BAND`), anchor `AGND` parts inside the analog region, and place regulator/IC bypass capacitors within **`<= 3.5–4.0 mm` pad-edge-to-pad-edge** (`<= 2.0 mm` for switching converters).
+3. Ensure edge-mounted side-entry connectors (`J_USB`, `J_HP`, `J_KEY`, `J_DBG`, `J_EXT`, `SW_*`) sit flush with the board wall and have their **mating mouth facing outward**.
 
-### Phase 2: C-Accelerated Autorouting (`fast_route.py` + `_grid_astar.c`)
-1. **Static Obstacle Map (`0.05 mm` grid, 3 signal layers `F.Cu`, `B.Cu`, `In1.Cu`; `In2.Cu` solid `GND`/`AGND` plane)**:
-   - Board outline & cutout clearance: `0.40 mm` tracks, `0.55 mm` vias.
-   - NPTH hole clearance: `d / 2 + 0.32 + copper_radius`.
-   - SMD via-in-pad keepout: `VIA_D / 2 + 0.10` (`WALL` on `stat_via`).
-   - **High-speed reference-plane protection (`In1.Cu` GND under `F.Cu` diff pairs & SDMMC)**: reserve `LAYER_KEEPOUTS` on `In1.Cu` for **all** high-speed corridors (`DSI`, `CSI`, `USB` including `U_ESD -> J_USB` tail, and `SDMMC`), and enforce `VIA_KEEPOUTS` / `REF_VIA = 0.85 mm` (`0.55 mm` antipad + `0.30 mm` `3h` margin) on `stat_via` (stamped with `GND`'s net ID so `GND` stitching vias are still allowed with zero antipad while all foreign vias stay `>= 0.85 mm` away).
-2. **Pre-Passes**:
-   - Deterministic QFN & fine-pitch connector (`J_Q5`) surface fanout on `B.Cu` (no vias).
-   - Minimal targeted plane pre-taps ONLY for ultra-tight connector rows (e.g. `J_Q5` `GND`, `rad >= 0.85 mm`) — never pre-tap all 200 plane pads before signal routing (creates immovable obstacles).
-3. **Main Routing & Rip-Up**:
-   - Order: short local signals -> power buses -> long signals.
-   - Segment-level rip-up (`_rip_intersecting`) with entry-edge mincut probe (`strict=0`) + PathFinder history congestion + Bully-Rip deadlock breaker + 2-level tree straggler recovery + Auto-Promote pass (promotes final `<= 6` stragglers to front of `order` with global monotonic gate).
-   - Use `0.012 mm` centerline buffer in `_net_components()` (tighter than 45-degree near-misses at `0.0353 mm`, compatible with `0.01 mm` stub pruning) and snap T-junctions onto both `PREWIRE` and same-net dynamic tracks.
-4. **Plane Pad Taps (`route_plane_taps()`)**:
-   - Tap split planes (`AGND`) **before** full-board `GND` (`sorted(PLANES, key=lambda k: plane_polys[k].area)`) so `GND` stitching vias never wall off split-plane exit corridors.
-   - Filter valid plane-via targets strictly by `plane_poly.buffer(-0.35).contains(Point(vx, vy))` so out-of-plane layer-change vias are never mistaken for `In2.Cu` plane taps.
-   - For any remaining deferred pads (especially split-plane edge pads like `R_AGND` or remote `AGND` mics), try fresh-via drop inside `poly.buffer(-0.35)` + 2-level blocker recovery.
-5. **Outer-Layer-First `In1.Cu` Lift-Out Pass (`optimize_in1_layer()`)**:
-   - On 4-layer Sig/GND/GND/Sig boards (Tanmatsu style), do **not** apply heavy `In1.Cu` penalties during Phase 1 (which can wall off `B.Cu` plane pads or stall convergence).
-   - Instead, converge Phase 1 + `route_plane_taps()` to 0 open nets first, then set `IN1_OPTIMIZE_STEP_PENALTY = 20` and `IN1_OPTIMIZE_VIA_PENALTY = 120` in the design module to run `optimize_in1_layer()` via `router_set_layer_cost()`: 5 strictly-monotonic rounds lift routed signal nets off `In1.Cu` onto `F.Cu`/`B.Cu` (keeping a re-route only if it succeeds strictly and reduces `In1.Cu` length by `> 0.2 mm` without excessive detour — 0 regressions guaranteed, cutting `In1.Cu` routing from ~27% down to ~6–7% and keeping the `In1.Cu` `GND` reference plane ~76% unbroken).
+### Phase 2: C-Accelerated Autorouting & Monotonic Optimization (`fast_route.py` + `_grid_astar.c`)
+1. **Static Obstacle Map (`0.05 mm` grid, `F.Cu`/`B.Cu`/`In1.Cu`; `In2.Cu` solid `GND`/`AGND` plane — `0.0 mm` tracks)**:
+   - Board/cutout margin `0.40 mm` tracks / `0.55 mm` vias; NPTH `d/2 + 0.32 + r`; SMD via-in-pad `WALL` `VIA_D/2 + 0.10`.
+   - High-speed reference guard: `LAYER_KEEPOUTS` on `In1.Cu` + `REF_VIA = 0.85 mm` (`0.55 mm` antipad + `0.30 mm` `3h` margin) stamped with `GND`'s net ID on `stat_via` so `GND` stitching vias remain legal while foreign vias stay `>= 0.85 mm` away.
+2. **Routing, Plane Taps & Two Strictly-Monotonic Cleanup Passes**:
+   - Run QFN surface fanout + minimal fine-pitch connector plane pre-taps (`PRE_TAP_REFS`), then main A\* + mincut rip-up + Bully-Rip + 2-level straggler tree + Auto-Promote, followed by `route_plane_taps()` (`AGND` before `GND`, filtered by `plane_poly.buffer(-0.35)`).
+   - **Pass 2a — `optimize_in1_layer()`**: lift signal traces off `In1.Cu` onto `F.Cu`/`B.Cu` under `step_penalty=20, via_penalty=120` (cuts `In1.Cu` usage from ~27% to `< 1–7%` with 0 regressions).
+   - **Pass 2b — `optimize_detours()`** (`D.OPTIMIZE_DETOURS = True`): compare each net's `routed_mm + 2.5 * vias` against its octile MST lower bound and strictly re-route frozen detours without increasing `In1.Cu` usage.
 
-### Phase 3: Export & Strict Verification
-1. Post-process via `output.py`:
-   - `drop_one_layer_vias()` must exempt **all** `PLANES` and `POUR_REGIONS` nets (including `AGND`, not just `GND`).
-   - `prune_stubs()` must check mid-segment same-net crossings (`seg.intersection(LineString(q))`) so T-joined tracks are trimmed to the exact crossing point instead of deleted.
-2. Export KiCad PCB (`kicad_export.py`) and Gerbers (`gerber.zip`).
-3. Run **both** `kicad-cli pcb drc --format json --severity-all` and **`kicad-cli pcb drc --refill-zones --format json --severity-all`** (treating `hole_to_hole`, `holes_co_located`, `via_dangling`, and `starved_thermal` as hard failures!) and verify:
-   - **`0` error violations**
-   - **`0` warnings (0 drill collisions, 0 dangling vias)**
-   - **`0` unconnected items**
-   - **`0` `output.py` DRC errors**
+### Phase 3: Post-Route Engineering, SI & Track-Widening Gate (`pdn_check.py`, `eng_check.py`)
+1. **Opportunistic DFM & Supply Track Widening (`apply_track_widening_to_pcb`)**:
+   - Widen `0.100 mm` signal tracks up to `(0.127, 0.115, 0.105) mm` (eliminating JLCONE `< 0.105/0.13 mm` warnings) and supply branches (`VBAT`, `SYS`, `V5`, `V3V3`) up to `(0.30, 0.20, 0.15) mm` wherever foreign copper/pad/NPTH clearance permits; add `0.60–1.00 mm` trunks + dual vias on `>= 1 A` paths.
+2. **Run `python -m pcb_fast_route.eng_check <board.kicad_pcb> --audit-routing`**:
+   - **PDN DC resistance (`pdn_check`)**: 2D merged-copper Laplace solve `<= 40–60 mΩ` on primary supply ways, `0` unintended collinear overlaps.
+   - **Decoupling & thermal vias**: every `U*` supply pin `<= 4.5 mm` from a ground cap; every exposed thermal pad has `>= 2–4` vias; `0` open vias in non-thermal SMD pads.
+   - **Plane, skew, 3h & crosstalk**: `0.0 mm` tracks on `In2.Cu`; diff-pair intra-pair skew `<= 0.15–0.25 mm`; `0` foreign vias `< 0.85 mm` from HS traces; `0` foreign-track-touches-via (prevents silent `pcbnew.Save()` net-merge shorts!); analog/mic lines (`MIC*`, `AEC*`, `REF*`) keep parallel runs `< 0.45 mm` from `I2S`/`I2C` clocks below `6 mm`.
+3. **Dual KiCad DRC (preserving `.kicad_pro` around any `pcbnew.Save()`)**:
+   - Both saved-state and `--refill-zones --severity-all` KiCad DRC must report **`0` errors, `0` warnings (`0` `hole_to_hole`, `0` `via_dangling`, `0` `starved_thermal`), `0` unconnected, `0` schematic parity**.
+
+### Phase 4: JLCPCB Manufacturing & Assembly Sign-Off (`cpl_check.py`)
+1. **`verify_cpl_pins` & `verify_chip_orientations`**: compare every polarized component's CPL `(Mid X, Mid Y, Layer, Rotation)` against EasyEDA pad coordinates (catching 180° symmetric flips that JLCONE reports as `0 dangers`!).
+2. **`verify_bom_cpl_parity`**: 1:1 SMT BOM ↔ SMT CPL designator parity; `0` leaked `DNP`, `TP_*`, or hand-solder items.
+3. **`verify_edge_connectors_face_outward`**: confirm every edge port faces outward before ordering boards/enclosures.
+4. **`verify_separate_drill_files` & `check_silkscreen_clear_of_holes`**: verify separate `*-PTH.drl` and `*-NPTH.drl` files (`0` co-located drills), ~78% windowed QFN EP solder paste, and `>= 0.18 mm` silkscreen-to-hole gap inside `Edge.Cuts`.
 
 ## References
-- Detailed algorithm notes, stackup math, and verified gotchas: `references/routing-playbook.md`
-- Placement cost model, QFN collars, and board sizing trade-offs: `references/placement-guide.md`
+- Stackup math, C kernel internals & router gotchas: `references/routing-playbook.md`
+- SA placement cost model, QFN collars & sizing rules: `references/placement-guide.md`
+- Post-route PDN/SI checks, track widening, KiCad pitfalls & JLCPCB CPL/DFM gates: `references/post-route-and-dfm-gates.md`
