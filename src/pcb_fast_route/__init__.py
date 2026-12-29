@@ -1,4 +1,4 @@
-"""pcb-fast-route: C-accelerated 45-degree Grid A* PCB autorouter, SA placer, and post-route engineering/DFM gates."""
+"""pcb-fast-route: C-accelerated 45-degree Grid A* PCB autorouter, SA placer, post-route engineering/DFM gates, SI/PI repairs and simulation."""
 import ctypes
 import os
 import subprocess

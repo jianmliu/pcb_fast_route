@@ -73,7 +73,7 @@ def _load_lib():
     src = os.path.join(here, '_grid_astar.c')
     so = os.path.join(here, '_grid_astar.so')
     if not os.path.exists(so) or os.path.getmtime(src) > os.path.getmtime(so):
-        subprocess.check_call(['clang', '-O3', '-shared', '-fPIC', src, '-o', so])
+        subprocess.check_call([os.environ.get('CC', 'cc'), '-O3', '-shared', '-fPIC', src, '-o', so])
     lib = ctypes.CDLL(so)
     vp = ctypes.c_void_p
     i32 = ctypes.c_int

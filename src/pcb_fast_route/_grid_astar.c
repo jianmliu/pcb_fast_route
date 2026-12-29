@@ -1,7 +1,7 @@
 /*
  * _grid_astar.c -- Fast 3-layer 45-degree Grid A* + PathFinder mincut router kernel.
  *
- * Compiled on demand by tools/pcb/fast_route.py via `clang -O3 -shared -fPIC`.
+ * Compiled on demand by fast_route.py via `cc -O3 -shared -fPIC`.
  * Uses epoch-stamped flat arrays (O(1) reset between searches) and a binary min-heap.
  *
  * Layers: 0..nL-1 (for 4-layer board with solid In2 plane: 0=F.Cu, 1=B.Cu, 2=In1.Cu).

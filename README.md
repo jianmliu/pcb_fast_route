@@ -21,10 +21,15 @@ C-accelerated **45-degree Grid A\* PCB autorouter**, **KRT-inspired Simulated An
 - **Post-Route Engineering, SI & Track-Widening Gate (`src/pcb_fast_route/eng_check.py`)**:
   - Catches non-DRC electrical/SI defects on any `.kicad_pcb`: high-mΩ supply feeds, distant decoupling caps (`> 4.5 mm` edge-to-edge), missing thermal vias, `In2.Cu` solid-plane cuts, diff-pair intra-pair skew, `< 0.85 mm` 3h foreign vias near high-speed traces, open vias in non-thermal SMD pads, foreign-track-touches-via silent net-merge hazards, frozen detours, and analog/clock parallel crosstalk
   - Collision-free opportunistic post-route track widening (`plan_track_widening` / `apply_track_widening_to_pcb`: `0.100 -> 0.105/0.115/0.127 mm` for JLC DFM, `0.15/0.20/0.30 mm` for supplies)
+- **Signal & Supply Repairs (`src/pcb_fast_route/si_pi.py`, `si_pi_fix.py`)**, for what `eng_check` finds or does not look at:
+  - Finds gaps in the plane under fast lines (from the filled copper), missing return vias, plane changes, bus spread, track and via current (IPC-2221), capacitor and ESD ground vias
+  - Repairs into a new board file: wide supply ways, length bumps, return vias, ground vias, thermal vias
+  - `gate()` stops an export script while findings are left; exceptions need a written reason
+- **Simulation (`src/pcb_fast_route/sim.py`)**: line impedance and crosstalk from a 2D field solution, supply droop with ngspice
 - **JLCPCB SMT, CPL Polarity & Fab Archive Verifier (`src/pcb_fast_route/cpl_check.py`)**:
   - Verifies every pin of every polarized SMD part in CPL `(Mid X, Mid Y, Layer, Rotation)` against EasyEDA footprint pad coordinates (catching 180° symmetric flips that JLCONE reports as `0 dangers`), checks 2-pin `R_`/`C_` axis orientation, enforces 1:1 BOM↔CPL parity with zero DNP leak, checks outward-facing edge connectors, verifies separate `*-PTH.drl` / `*-NPTH.drl` Excellon drill files, and checks silkscreen-to-hole clearance
 - **Reusable Agent Skill (`skills/pcb-autoroute/`)**:
-  - Packaged as both a standalone `SKILL.md` (with `routing-playbook.md`, `placement-guide.md`, and `post-route-and-dfm-gates.md`) and an installable `plugin.json`
+  - Packaged as both a standalone `SKILL.md` (with `routing-playbook.md`, `placement-guide.md`, `post-route-and-dfm-gates.md`, and `si-pi-rules.md`) and an installable `plugin.json`
 
 ## Verified Benchmarks
 
@@ -34,6 +39,18 @@ C-accelerated **45-degree Grid A\* PCB autorouter**, **KRT-inspired Simulated An
 | 283-part Single-Sided Split / Handheld Family (`76–88 × 92 mm`) | 4L `JLC04161H-3313`, `0.50/0.30 mm`, `< 1–7%` `In1.Cu`, `0 mm` `In2.Cu` | **`pcb-fast-route` + post-gates** | **0** | **0** | **0** | ~2–4 min |
 | 302-part P4 Bare-Chip (`80 × 144 mm`, 0.35 mm QFN) | 4L `JLC04121H-3313`, `0.40/0.20 mm`, no via-in-pad | **`pcb-fast-route`** | 23 | **0** | 60–66 | 5–8 min |
 | 302-part P4 Bare-Chip (`80 × 144 mm`, 0.35 mm QFN) | 4L `JLC04121H-3313`, `0.40/0.20 mm`, no via-in-pad | KRT v0.24.18 (reference) | 47 | — | 81 | 45 min |
+
+Signal and supply checks against [DeepPCB](https://github.com/arx-lab/deeppcb), whose AI-made layouts mostly pass DRC and mostly fail engineering gates (`benchmarks/`, needs a clone of DeepPCB):
+
+| | Result |
+| --- | --- |
+| Agreement of `si_pi` with the published verdicts, six gates, 48 layouts each | 288 / 288 |
+| Exposed pads without thermal vias, repaired | 30 / 30 |
+| ESD parts without a near ground via, repaired | 22 / 30 (no room at the others) |
+| DDR lanes out of length, repaired | 7 / 31 (no room between the lines at the others) |
+| New KiCad rule errors from the repairs | 0 |
+
+These are calculations on board files, not measurements on hardware.
 
 ## Quick Start
 
@@ -65,9 +82,18 @@ PYTHONPATH=src python -m pcb_fast_route.pdn_check board.kicad_pcb --net VBAT --s
 PYTHONPATH=src python -m pcb_fast_route.eng_check board.kicad_pcb --audit-routing
 ```
 
+### 4. Check Return Paths and Buses, Repair, Simulate
+```bash
+PYTHONPATH=src python -m pcb_fast_route.si_pi init  board.kicad_pcb > si_pi.json     # guesses net classes; correct them, add supplies and buses
+PYTHONPATH=src python -m pcb_fast_route.si_pi check board.kicad_pcb si_pi.json       # exit code 1 while findings are left
+PYTHONPATH=src python -m pcb_fast_route.si_pi_fix   board.kicad_pcb si_pi.json -o fixed.kicad_pcb
+kicad-cli pcb drc --refill-zones --save-board --severity-all fixed.kicad_pcb
+```
+Rules, limits and their reasons: `skills/pcb-autoroute/references/si-pi-rules.md`. ngspice is needed only for the droop simulation.
+
 ## Repository Layout
 ```
-├── plugin.json                            # Agent plugin manifest (v0.2.0)
+├── plugin.json                            # Agent plugin manifest (v0.3.0)
 ├── pyproject.toml                         # Python package configuration
 ├── Makefile                               # Build & test targets
 ├── src/pcb_fast_route/
@@ -78,17 +104,25 @@ PYTHONPATH=src python -m pcb_fast_route.eng_check board.kicad_pcb --audit-routin
 │   ├── sexpr.py                           # KiCad 8/9/10 S-expression parser
 │   ├── pdn_check.py                       # Merged-2D-copper finite-difference DC PDN solver
 │   ├── eng_check.py                       # Post-route engineering, SI, crosstalk & track-widening gate
+│   ├── kicad_board.py                     # .kicad_pcb reader and writer with filled zones, routed lengths
+│   ├── pdn.py                             # Supply copper with zones: resistance, current per track and via
+│   ├── si_pi.py                           # Return paths, buses, current, grounds; gate for order files
+│   ├── si_pi_fix.py                       # Repairs for the findings
+│   ├── sim.py                             # Line impedance, crosstalk, supply droop
 │   └── cpl_check.py                       # JLCPCB CPL pin-1 polarity, BOM parity, connector & drill verifier
+├── benchmarks/                            # Comparison with DeepPCB (needs a clone)
 ├── skills/pcb-autoroute/
 │   ├── SKILL.md                           # Main 4-phase Agent Skill instructions
 │   └── references/
 │       ├── routing-playbook.md            # Stackup math, C kernel & verified router gotchas
 │       ├── placement-guide.md             # SA cost model, collars & sizing rules
+│       ├── si-pi-rules.md                 # Signal, supply and circuit rules, repairs, simulation
 │       └── post-route-and-dfm-gates.md    # Beyond-DRC PDN/SI laws, KiCad pitfalls & JLCPCB SMT/DFM gates
 └── tests/
     ├── test_grid_astar.py                 # Native C kernel unit tests
     ├── test_fast_route_fixes.py           # Rip-up symmetry, plane-blocker protection & detour shortening tests
     ├── test_pdn_and_eng_check.py          # 2D Laplace PDN, engineering/SI gates & track-widening tests
+    ├── test_si_pi.py                      # Checks, repairs and simulations on small drawn boards
     └── test_cpl_and_fab_check.py          # JLCPCB CPL pin-1 flip, connector-mouth, separate-drill & silk tests
 ```
 

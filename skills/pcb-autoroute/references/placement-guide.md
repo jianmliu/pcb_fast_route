@@ -19,7 +19,8 @@
 
 ## 3. Placement Rules for Zero-DRC 4-Layer Routing
 - **QFN Fanout Collars**: Reserve `0.65–0.85 mm` around fine-pitch QFNs (`U_ADC`, `U_DAC`, `U_CHG`, `U_KBD`, `U_GAUGE`) so B.Cu surface fanout can escape cleanly before dropping vias.
-- **Passive Courtyard Margin**: Use `margin >= 0.45 mm` so adjacent SMD pads have `>= 0.60 mm` gap — the exact minimum for a `0.40 mm` via + `0.10 mm` clearance on both sides.
+- **Passive Courtyard Margin**: Use `margin >= 0.45 mm` so adjacent SMD pads have `>= 0.60 mm` gap — the minimum for a `0.40 mm` via + `0.10 mm` clearance on both sides; a `0.50 mm` via needs `0.70 mm`.
+- **Capacitors First**: Place each bypass capacitor within `4 mm` of its supply pin, on the same ground as the chip. `si_pi.Check(board).pin_targets` (after `run()`) lists which pin each capacitor belongs to, for `PIN_TARGETS`.
 - **Split-Plane Discipline (`AGND` / `GND`)**:
   - Mark `GAP_BAND` (minus `AGND_WINDOW`) as blocked for **all** parts, including `AUDIO_PARTS`.
   - Weight `AGND_PARTS` targets 10x toward placed `AUDIO_PARTS` so caps like `C_SDA` stay inside `AUDIO_REGION` instead of drifting 30+ mm to digital ICs.
