@@ -184,11 +184,14 @@ class Check:
         for n in sorted(self.fast | self.clock):
             void, bridge = self._limits(n)
             tracks, _, pads = self.b.of(n)
-            holes, changes = [], []
+            holes, changes, seen = [], [], []
             for t in tracks:
                 run, last = [], None
+                seen.append([])
                 for q, step in _along(t.line, 0.2):
                     ref = self._reference(t.layer, q)
+                    if ref:
+                        seen[-1].append((t.line.project(q), ref))
                     if ref is None and not any(t.layer in p.layers and p.shape.distance(q) < 0.3 for p in pads):
                         run.append((q, step))
                     else:
@@ -200,6 +203,7 @@ class Check:
                     last = ref or last
                 if run:
                     holes.append((t, run))
+            changes += _joint_changes(tracks, seen)
             for size, x, y, layer in _join_runs(holes):
                 if size > void:
                     yield Finding('ref_void', f'{n} {layer} {x:.1f},{y:.1f}', size, void,
@@ -442,6 +446,43 @@ def _weighted_median(v):
         s += w
         if s >= half:
             return x
+
+
+def _joint_changes(tracks, seen):
+    """[(point, net, net)] where the reference changes from one track to the next one that it touches.
+    seen: for each track its samples [(distance along it, (net, layer))]; one without any passes its neighbours' on."""
+    tree = STRtree([t.line for t in tracks])
+    blank, out = {i: i for i, s in enumerate(seen) if not s}, {}
+
+    def root(i):
+        while blank[i] != i:
+            i = blank[i]
+        return i
+    touch = []
+    for i, t in enumerate(tracks):
+        for e in (t.line.coords[0], t.line.coords[-1]):
+            q = Point(e)
+            for j in map(int, tree.query(q, 'dwithin', max(u.width for u in tracks) / 2 + 1e-3)):
+                u = tracks[j]
+                if j != i and u.layer == t.layer and u.line.distance(q) <= u.width / 2 + 1e-3:
+                    touch.append((q, i, j))
+                    if i in blank and j in blank:
+                        blank[root(i)] = root(j)
+    beside = collections.defaultdict(list)
+
+    def compare(q, a, z):
+        if a[0] != z[0] and a[1] == z[1]:
+            out.setdefault((round(q.x, 1), round(q.y, 1), *sorted((a[0], z[0]))), (q, a[0], z[0]))
+    for q, i, j in touch:
+        near = [min(seen[k], key=lambda s, at=tracks[k].line.project(q): abs(s[0] - at))[1] if seen[k] else None for k in (i, j)]
+        if all(near):
+            compare(q, *near)
+        elif any(near):
+            beside[root(j if near[0] else i)].append((q, near[0] or near[1]))
+    for refs in beside.values():
+        for q, ref in refs[1:]:
+            compare(q, refs[0][1], ref)
+    return list(out.values())
 
 
 def _join_runs(holes):

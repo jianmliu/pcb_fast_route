@@ -214,6 +214,22 @@ class Fixer:
         return [t for t in self.b.of(net)[0] if t not in self.gone
                 and all((t.layer, key(p)) in ok for p in (t.line.coords[0], t.line.coords[-1]))]
 
+    def _held(self, t):
+        """[(from, to)] along the track where something of its own net joins it between its ends"""
+        tracks, vias, pads = self.b.of(t.net)
+        own = [o.line.buffer(o.width / 2) for o in tracks if o is not t and o.layer == t.layer]
+        own += [Point(v.x, v.y).buffer(v.size / 2) for v in vias if t.layer in v.layers] + [p.shape for p in pads if t.layer in p.layers]
+        own += self.b.fills.get((t.layer, t.net), [])
+        out = []
+        for g in own:
+            on = t.line.intersection(g.buffer(t.width / 2))
+            for part in getattr(on, 'geoms', [on]):
+                if not part.is_empty:
+                    at = [t.line.project(Point(q)) for q in part.coords]
+                    if min(at) > 1e-6 and max(at) < t.line.length - 1e-6:       # at an end: the end stays where it is
+                        out.append((min(at), max(at)))
+        return out
+
     def _bumps(self, t, need, clear):
         """(points, length added) of a track with as many bumps as it takes, the smallest height that fits"""
         (x0, y0), (x1, y1) = t.line.coords
@@ -225,19 +241,21 @@ class Fixer:
                                  if o is not t and o.layer == t.layer and o.line.distance(t.line) > 0.01])
         shapely.prepare(wall)
         no = self._no_go('track')
+        held = self._held(t)
         best = (None, 0.0)
         for h in (0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.2):
             pitch = 2 * h + 2 * flat
-            slots = int((size - 2 * end + flat) / pitch)
-            if slots < 1:
+            if size - 2 * end < 2 * h + flat:
                 break
             for side in (1, -1):
-                pts, got = [(x0, y0)], 0.0
-                for i in range(slots):
+                pts, got, at = [(x0, y0)], 0.0, end - pitch
+                while True:
+                    at += pitch
                     k = min(h, (need - got) / gain)
-                    if k < 0.02:
+                    while hit := [hi for lo, hi in held if at < hi and at + 2 * h + flat > lo]:
+                        at = max(hit)                           # what joins the track there keeps its straight piece
+                    if k < 0.02 or at + 2 * h + flat > size - end + 1e-9:
                         break
-                    at = end + i * pitch
                     bump = [(at, 0), (at + k, k), (at + k + flat, k), (at + 2 * k + flat, 0)]
                     xy = [(x0 + u * ux - side * v * uy, y0 + u * uy + side * v * ux) for u, v in bump]
                     body = LineString(xy).buffer(t.width / 2)

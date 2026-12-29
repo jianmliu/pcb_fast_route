@@ -41,7 +41,7 @@ class NetSheet:
         self.x0, self.y0 = x0 - g, y0 - g
         self.nx, self.ny = int((x1 - x0) / g) + 3, int((y1 - y0) / g) + 3
         self.layers = list(self.copper)
-        self._build(vias)
+        self._build(vias + [p for p in pads if p.plated])       # a plated hole joins the layers as a via does
 
     def _build(self, vias):
         g, nx, ny = self.g, self.nx, self.ny

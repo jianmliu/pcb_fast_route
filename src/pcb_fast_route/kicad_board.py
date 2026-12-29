@@ -13,7 +13,7 @@ from shapely.ops import unary_union
 
 _TOKEN = re.compile(r'\(|\)|"(?:[^"\\]|\\.)*"|[^\s()"]+')
 
-Pad = collections.namedtuple('Pad', 'ref num net x y layers shape drill value')
+Pad = collections.namedtuple('Pad', 'ref num net x y layers shape drill value plated')
 Track = collections.namedtuple('Track', 'net layer width line span')
 Via = collections.namedtuple('Via', 'net x y size drill layers')
 
@@ -176,7 +176,8 @@ class Board:
             dr = [v for v in (kid(d, 'drill') or ())[1:] if type(v) is str and v != 'oval']
             if not lays and not dr:
                 continue
-            p = Pad(ref, d[1], self._net(d), px, py, lays, shape, max(map(float, dr)) if dr else 0.0, value)
+            p = Pad(ref, d[1], self._net(d), px, py, lays, shape, max(map(float, dr)) if dr else 0.0, value,
+                    bool(dr) and d[2] != 'np_thru_hole')
             self.pads.append(p)
             self.parts[ref].append(p)
 

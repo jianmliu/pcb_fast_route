@@ -86,6 +86,26 @@ def test_skew_is_found_and_repaired(tmp_path):
     assert gap >= f.rules['clearance'] - 1e-6
 
 
+@pytest.mark.parametrize('what', ['track', 'via', 'pad'])
+def test_a_branch_stays_on_a_track_that_is_made_longer(tmp_path, what):
+    d = usb(Draw(), bend=1.5)
+    if what == 'pad':
+        d.part('T1', 12, 10, [('1', 0, 0, 0.6, 0.6, 'USB_DP')])
+    else:
+        d.part('T1', 12, 7, [('1', 0, 0, 0.6, 0.6, 'USB_DP')], layer='F.Cu' if what == 'track' else 'B.Cu')
+        if what == 'via':
+            d.via('USB_DP', 12, 10)
+        d.track('USB_DP', [(12, 10), (12, 7)], layer='F.Cu' if what == 'track' else 'B.Cu')
+    p = d.save(tmp_path / 'a.kicad_pcb')
+    before = Board(p).graph('USB_DP').length('J1', 'T1')
+    f = Fixer(p)
+    f.run(['length'])
+    f.save(tmp_path / 'b.kicad_pcb')
+    b = Board(tmp_path / 'b.kicad_pcb')
+    assert before <= b.graph('USB_DP').length('J1', 'T1') < 20
+    assert abs(b.graph('USB_DP').length('J1', 'U1') - b.graph('USB_DN').length('J1', 'U1')) < 0.1
+
+
 def test_slot_in_the_plane(tmp_path):
     d = usb(Draw(), plane=False).plane('GND', 'In1.Cu', 0.5, 0.5, 15, 29.5).plane('GND', 'In1.Cu', 18, 0.5, 39.5, 29.5)
     got = [f for f in Check(d.save(tmp_path / 'a.kicad_pcb')).run()[0] if f.check == 'ref_void']
@@ -116,6 +136,14 @@ def test_change_between_two_planes_needs_a_capacitor(tmp_path):
     assert not list(Check(d.save(tmp_path / 'b.kicad_pcb')).ref_void())
 
 
+@pytest.mark.parametrize('cuts', [(20.1,), (15, 25), (20.0, 20.15)])
+def test_change_of_plane_at_a_joint_of_the_track(tmp_path, cuts):
+    d = Draw().part('J1', 5, 10, pads('USB_DP')).part('U1', 35, 10, pads('USB_DP')).track('USB_DP', [(x, 10) for x in (5, *cuts, 35)])
+    d.plane('GND', 'In1.Cu', 0.5, 0.5, 20, 29.5).plane('VCC', 'In1.Cu', 20.2, 0.5, 39.5, 29.5)
+    c = Check(d.save(tmp_path / 'a.kicad_pcb'), {'fast': ['USB_DP']})
+    assert [f.check for f in c.ref_void()] == ['plane_change']
+
+
 def test_quiet_beside_fast(tmp_path):
     d = usb(Draw()).track('MIC', [(8, 9.6), (30, 9.6)]).part('M1', 8, 9.6 - 3, [('1', 0, 0, 0.3, 0.3, 'MIC')])
     got = list(Check(d.save(tmp_path / 'a.kicad_pcb')).parallel())
@@ -144,6 +172,18 @@ def test_via_joins_layers(tmp_path):
     way = NetSheet(Board(d.save(tmp_path / 'a.kicad_pcb')), 'VCC').between('J1', 'U1')
     assert way.via_amps(1.5)[0][1] == pytest.approx(1.5, rel=0.01)
     assert way.ohm == pytest.approx(RHO * 1.156 * 29 / (0.5 * 0.035), rel=0.06)
+
+
+def test_plated_pad_joins_layers(tmp_path):
+    d = Draw().part('J1', 5, 15, [('1', 0, 0, 1, 1, 'VCC')]).part('U1', 35, 15, [('1', 0, 0, 1, 1, 'VCC')], layer='B.Cu')
+    d.track('VCC', [(5, 15), (20, 15)], 0.5).track('VCC', [(20, 15), (35, 15)], 0.5, 'B.Cu')
+    hole = '(footprint "x" (layer "F.Cu") (at 20 15) (property "Reference" "H1") (pad "1" %s circle (at 0 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu") (net "VCC")))'
+    d.body.append(hole % 'thru_hole')
+    way = NetSheet(Board(d.save(tmp_path / 'a.kicad_pcb')), 'VCC').between('J1', 'U1')
+    assert way.via_amps(1.5)[0][1] == pytest.approx(1.5, rel=0.01)
+    d.body[-1] = hole % 'np_thru_hole'
+    with pytest.raises(Open):
+        NetSheet(Board(d.save(tmp_path / 'b.kicad_pcb')), 'VCC').between('J1', 'U1')
 
 
 def test_thin_supply_is_found_and_widened(tmp_path):
