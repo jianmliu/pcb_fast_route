@@ -4,7 +4,7 @@
 - **Layers**: `F.Cu` (L0), `In1.Cu` (L2, signal + solid GND reference under DSI/CSI/USB), `In2.Cu` (L3, solid split `GND` / `AGND` plane), `B.Cu` (L1).
 - **Clearance (`CLR`)**: `0.10 mm` (JLC 4L standard: `0.09 mm`).
 - **Signal width**: `0.10 mm` (`0.05 mm` grid = 2 cells).
-- **Power widths**: `0.25 mm` for high-current buses (`SYS`, `VBAT`, `VBUS`, `V5`, inductor switch nodes); `0.15 mm` for low-current logic/LDO rails (`V3V3`, `V2V8`, `V1V8`, `VSP`, `VSN`, `A3V3`, `CODEC_*`, `LED_*`); `0.10 mm` for `< 10 mA` analog filter branches (`A3V3_ADC`).
+- **Power widths**: `0.25 mm` as the first width for high-current buses, then measured with `si_pi.py` and widened where the drop is too high (`SYS`, `VBAT`, `VBUS`, `V5`, inductor switch nodes); `0.15 mm` for low-current logic/LDO rails (`V3V3`, `V2V8`, `V1V8`, `VSP`, `VSN`, `A3V3`, `CODEC_*`, `LED_*`); `0.10 mm` for `< 10 mA` analog filter branches (`A3V3_ADC`).
 - **Vias**: **`0.50 mm` outer diameter / `0.30 mm` drill** (JLC no-fee `0.30 mm` drill class, saving ~\$38 over `0.20/0.25 mm` drills, with `0.10 mm` annular ring -> `0.60 - 0.15 - 0.25 = 0.20 mm` exact `hole_clearance`).
   - Avoid `0.45/0.30` and `0.30/0.15` when `min_hole_clearance = 0.20 mm` and `CLR = 0.10 mm`: both have `0.075 mm` annular rings (`0.075 + 0.10 = 0.175 < 0.20 mm`), producing 100+ `hole_clearance` DRC errors.
   - Avoid `0.40/0.20` unless dense BGA/QFN pitch forces it: `< 0.30 mm` drill adds ~\$38 at JLC (small-via fee + mandatory 4-wire Kelvin test + TG155).
@@ -22,7 +22,7 @@
 
 | Symptom | Root Cause | Permanent Fix |
 | --- | --- | --- |
-| 130+ `hole_clearance` KiCad DRC errors | `0.45/0.30` or `0.30/0.15` via annular ring is `0.075 mm` (`< 0.10 mm`) | Use `0.40 / 0.20 mm` vias (`via_keep_mm = max(VIA_D/2 + CLR, VIA_DRILL/2 + 0.20) = 0.30 mm`). |
+| 130+ `hole_clearance` KiCad DRC errors | `0.45/0.30` or `0.30/0.15` via annular ring is `0.075 mm` (`< 0.10 mm`) | Use `0.50 / 0.30 mm` vias (`via_keep_mm = max(VIA_D/2 + CLR, VIA_DRILL/2 + 0.20) = 0.35 mm`). |
 | 245 `via in SMD pad` in `output.py` | Step 6 SMD via keepout used `VIA_D/2 + 0.02` (`0.22 mm`), while `output.py` requires `>= 0.10 mm` ring-to-pad gap (`0.30 mm`) | Stamp `WALL` on `stat_via` over `pad_box + (VIA_D/2 + 0.10)` for all SMD pads (re-stamp `PREWIRE` `VIA_IN_PAD_OK` vias right after). |
 | `0.0871 mm` diagonal clearance error on `0.15 mm` net | `0.15 mm` track stamped `rt = ceil(0.225 / 0.05) = 5` cells; 45° diagonal rounding drops to `0.0871 mm` | Add `+0.03 mm` safety margin to `rt` when `w > TRACK_W`. |
 | `AGND` vias silently deleted by `output.py` | `drop_one_layer_vias()` only exempted `POUR_NET` (`GND`), deleting all single-layer `AGND` plane-tap vias | Exempt `POUR_NETS = {POUR_NET} | set(PLANES) | {pn for pn, _ in POUR_REGIONS}`. |

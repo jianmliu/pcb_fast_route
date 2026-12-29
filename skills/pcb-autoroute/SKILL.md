@@ -1,6 +1,6 @@
 ---
 name: pcb-autoroute
-description: End-to-end 4-layer PCB placement optimization, C-accelerated 45-degree Grid A* autorouting, post-route 2D-Laplace PDN/SI/detour/crosstalk engineering verification, opportunistic DFM track widening, and JLCPCB SMT/CPL/drill sign-off. Use when placing, autorouting, post-processing, or auditing dense KiCad PCBs to 0 unrouted nets, 0 DRC errors, 0 silent SI/PDN flaws, and 0 JLCPCB assembly hazards.
+description: End-to-end 4-layer PCB placement optimization, C-accelerated 45-degree Grid A* autorouting, post-route 2D-Laplace PDN/SI/detour/crosstalk engineering verification, repairs of signal and supply faults, droop simulation, opportunistic DFM track widening, and JLCPCB SMT/CPL/drill sign-off. Use when placing, autorouting, post-processing, or auditing dense KiCad PCBs to 0 unrouted nets, 0 DRC errors, 0 silent SI/PDN flaws, and 0 JLCPCB assembly hazards.
 ---
 
 # PCB Placement, C-Accelerated Autorouting & Post-Route Engineering/DFM Skill
@@ -46,7 +46,12 @@ Drive dense 4-layer KiCad boards (`JLC04161H-3313` / `JLC04121H-3313`) not only 
    - **PDN DC resistance (`pdn_check`)**: 2D merged-copper Laplace solve `<= 40–60 mΩ` on primary supply ways, `0` unintended collinear overlaps.
    - **Decoupling & thermal vias**: every `U*` supply pin `<= 4.5 mm` from a ground cap; every exposed thermal pad has `>= 2–4` vias; `0` open vias in non-thermal SMD pads.
    - **Plane, skew, 3h & crosstalk**: `0.0 mm` tracks on `In2.Cu`; diff-pair intra-pair skew `<= 0.15–0.25 mm`; `0` foreign vias `< 0.85 mm` from HS traces; `0` foreign-track-touches-via (prevents silent `pcbnew.Save()` net-merge shorts!); analog/mic lines (`MIC*`, `AEC*`, `REF*`) keep parallel runs `< 0.45 mm` from `I2S`/`I2C` clocks below `6 mm`.
-3. **Dual KiCad DRC (preserving `.kicad_pro` around any `pcbnew.Save()`)**:
+3. **Return paths, buses, repairs and droop (`si_pi.py`, `si_pi_fix.py`, `sim.py`)**, limits and reasons in `references/si-pi-rules.md`:
+   - `si_pi init` writes a config; correct the net classes, fill in supplies with their amps and buses with their spread, then `si_pi check`. It finds gaps in the plane under fast lines, missing return vias, plane changes, bus spread, overloaded tracks and vias, far ground vias.
+   - `si_pi_fix -o fixed.kicad_pcb` lays wide supply ways, length bumps, return, ground and thermal vias. Refill the zones, then repeat steps 2 to 4 on the new file. A capacitor too far away goes back to placement.
+   - Simulate the supply with the largest load step (`sim.supply`, `sim.droop`, needs ngspice) and state the assumptions.
+   - Go through the power-state table in section 3 of that file by hand: enable pins, straps, unpowered pins.
+4. **Dual KiCad DRC (preserving `.kicad_pro` around any `pcbnew.Save()`)**:
    - Both saved-state and `--refill-zones --severity-all` KiCad DRC must report **`0` errors, `0` warnings (`0` `hole_to_hole`, `0` `via_dangling`, `0` `starved_thermal`), `0` unconnected, `0` schematic parity**.
 
 ### Phase 4: JLCPCB Manufacturing & Assembly Sign-Off (`cpl_check.py`)
@@ -58,4 +63,5 @@ Drive dense 4-layer KiCad boards (`JLC04161H-3313` / `JLC04121H-3313`) not only 
 ## References
 - Stackup math, C kernel internals & router gotchas: `references/routing-playbook.md`
 - SA placement cost model, QFN collars & sizing rules: `references/placement-guide.md`
+- Signal, supply and circuit rules, repairs and simulation: `references/si-pi-rules.md`
 - Post-route PDN/SI checks, track widening, KiCad pitfalls & JLCPCB CPL/DFM gates: `references/post-route-and-dfm-gates.md`
