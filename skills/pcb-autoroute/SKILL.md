@@ -1,6 +1,6 @@
 ---
 name: pcb-autoroute
-description: End-to-end 4-layer PCB placement optimization, C-accelerated 45-degree Grid A* autorouting, post-route 2D-Laplace PDN/SI/detour/crosstalk engineering verification, repairs of signal and supply faults, droop simulation, opportunistic DFM track widening, and JLCPCB SMT/CPL/drill sign-off. Use when placing, autorouting, post-processing, or auditing dense KiCad PCBs to 0 unrouted nets, 0 DRC errors, 0 silent SI/PDN flaws, and 0 JLCPCB assembly hazards.
+description: End-to-end 4-layer PCB placement optimization, C-accelerated 45-degree Grid A* autorouting, post-route 2D-Laplace PDN/SI/detour/crosstalk engineering verification, repairs of signal and supply faults, droop simulation, opportunistic DFM track widening, and JLCPCB SMT/CPL/drill sign-off. Use when placing, autorouting, post-processing, or auditing dense KiCad or EasyEDA Pro PCBs to 0 unrouted nets, 0 DRC errors, 0 silent SI/PDN flaws, and 0 JLCPCB assembly hazards.
 ---
 
 # PCB Placement, C-Accelerated Autorouting & Post-Route Engineering/DFM Skill
@@ -39,6 +39,8 @@ Drive dense 4-layer KiCad boards (`JLC04161H-3313` / `JLC04121H-3313`) not only 
    - **Pass 2a — `optimize_in1_layer()`**: lift signal traces off `In1.Cu` onto `F.Cu`/`B.Cu` under `step_penalty=20, via_penalty=120` (cuts `In1.Cu` usage from ~27% to `< 1–7%` with 0 regressions).
    - **Pass 2b — `optimize_detours()`** (`D.OPTIMIZE_DETOURS = True`): compare each net's `routed_mm + 2.5 * vias` against its octile MST lower bound and strictly re-route frozen detours without increasing `In1.Cu` usage.
    - **Bundles, `python -m pcb_fast_route.bundle`**: routes slow lines that go the same way side by side. Best once the supplies, fast lines and analog lines lie and before the board is full; on a full board it still helps, for some more vias. Read the output of `bundle groups` first and `--skip` what must stay alone (audio, feedback, switching nodes, supplies with signal-like names). Then refill the zones and repeat Phase 3.
+   - **No design module, `python -m pcb_fast_route.autoroute board -o out`**: routes any placed `.kicad_pcb` or EasyEDA Pro board (`.epcb2`, `.eprj3`), keeping what is routed. Read its last lines: open nets and gaps that are too small are listed there, and the exit code is 1.
+   - **EasyEDA Pro**: all checks and repairs take the `.epcb2` directly and write tracks and vias back into it. Run `python -m pcb_fast_route.easyeda info` first and read its `!` lines, which name what was not understood. Close the board in EasyEDA before writing; afterwards rebuild the pours and run EasyEDA's own DRC, which decides. Net classes are not read (use `--width`), blind vias are refused.
 
 ### Phase 3: Post-Route Engineering, SI & Track-Widening Gate (`pdn_check.py`, `eng_check.py`)
 1. **Opportunistic DFM & Supply Track Widening (`apply_track_widening_to_pcb`)**:
