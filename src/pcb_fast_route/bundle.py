@@ -518,6 +518,7 @@ def negotiate(grid, gs, opt, say=print):
         if not todo:
             return ways, []
         often.update(todo if lap > opt['laps'] / 2 else ())
+    often.update(todo)                                              # never empty here: some lines still cross
     return ways, [n for n, _ in often.most_common(max(1, len(todo) // 3))]
 
 
@@ -556,6 +557,10 @@ def run(path, out, opt=None, skip=(), only=None, say=print):
     opt = {**OPTIONS, **(opt or {})}
     c = Check(path)
     gs = [list(g) for g in only or groups(c, opt, skip)]
+    blind = sorted({v.net for v in c.b.vias if len(v.layers) < len(c.b.layers)} & {n for g in gs for n in g})
+    if blind:                                                       # the grid knows vias through the whole board only
+        say('left as they are, blind or buried vias: ' + ' '.join(blind))
+        gs = [g for g in ([n for n in g if n not in blind] for g in gs) if g]
     unrouted = [n for g in gs for n in g if not whole(c.b, n)]
     while gs:
         new, no_way = together(c, gs, opt, say)

@@ -101,3 +101,28 @@ def test_a_via_on_one_layer_only_goes(tmp_path):
     b = Board(f)
     ts, vs = B.prune(b.of('A')[2], *b.of('A')[:2], b.layers)
     assert not vs and len(B.pieces(b.of('A')[2], ts, vs, b.layers, firm=True)) == 1
+
+
+def test_few_laps_never_write_crossing_lines(tmp_path):
+    """on one layer's worth of room the lines cross at first; giving up early must leave them as they are"""
+    pads = [(r, n, x, y) for i, n in enumerate(NETS) for r, x, y in (('U1', 4, 8 + i), ('J1', 36, 11 - i))]
+    f = draw(tmp_path, pads)
+    for laps in (1, 2):
+        c = Check(f)
+        grid = B.Grid(c, set(NETS), {**B.OPTIONS, 'laps': laps}, B.OPTIONS['width'])
+        ways, clash = B.negotiate(grid, [NETS], {**B.OPTIONS, 'laps': laps}, lambda *a: None)
+        crossing = [n for n in ways if grid.clashes(n, ways[n])]
+        grid.close()
+        assert crossing and clash
+        out = tmp_path / f'new{laps}.kicad_pcb'
+        if B.run(f, out, opt={'laps': laps}):
+            assert min(gaps(Board(out))) >= B.OPTIONS['clearance'] - 1e-6
+
+
+def test_lines_with_blind_vias_are_left_alone(tmp_path):
+    f, out = spread(tmp_path), tmp_path / 'new.kicad_pcb'
+    f.write_text(f.read_text().replace('(via (at 6 8) (size 0.5) (drill 0.3) (layers "F.Cu" "B.Cu")', '(via blind (at 6 8) (size 0.5) (drill 0.3) (layers "In2.Cu" "B.Cu")'))
+    B.run(f, out, skip=['OTHER'])
+    b, was = Board(out), Board(f)
+    assert sum(len(v.layers) == 2 for v in b.vias) == 1
+    assert [t.line.wkt for t in b.of('BUS0')[0]] == [t.line.wkt for t in was.of('BUS0')[0]]
