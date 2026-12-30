@@ -198,6 +198,23 @@ def test_thin_supply_is_found_and_widened(tmp_path):
     assert NetSheet(b, 'VCC').between('J1', 'U1').ohm < 0.02
 
 
+def test_two_supply_ways_do_not_share_a_hole(tmp_path):
+    """the second way must keep its vias off those that were laid for the first one"""
+    d = Draw().part('J1', 5, 15, [('1', 0, 0, 1, 1, 'VCC')])
+    for ref, y in ('U1', 14), ('U2', 16):
+        d.part(ref, 35, y, [('1', 0, 0, 1, 1, 'VCC')], layer='B.Cu')
+    d.track('VCC', [(5, 15), (20, 15)], 0.15).via('VCC', 20, 15)
+    d.track('VCC', [(20, 15), (34, 15), (35, 14)], 0.15, 'B.Cu').track('VCC', [(34, 15), (35, 16)], 0.15, 'B.Cu')
+    cfg = {'supplies': [{'net': 'VCC', 'from': 'J1', 'to': u, 'amps': 1.0} for u in ('U1', 'U2')], 'off': ['capacitor']}
+    f = Fixer(d.save(tmp_path / 'a.kicad_pcb'), cfg)
+    f.run(['supply'])
+    f.save(tmp_path / 'b.kicad_pcb')
+    vias = Board(tmp_path / 'b.kicad_pcb').vias
+    assert len(vias) >= 3
+    gaps = [math.hypot(a.x - b.x, a.y - b.y) - (a.drill + b.drill) / 2 for i, a in enumerate(vias) for b in vias[:i]]
+    assert min(gaps) >= f.rules['hole_gap'] - 1e-6
+
+
 def chip(d, cap_x, back='GND'):
     d.part('U1', 20, 15, [('1', 0, 0, 0.4, 0.4, 'VCC'), ('2', 1, 0, 0.4, 0.4, 'GND'), ('3', 2, 0, 0.4, 0.4, 'GND')])
     return d.part('C1', cap_x, 15, [('1', 0, 0, 0.5, 0.5, 'VCC'), ('2', 0, 1, 0.5, 0.5, back)], '100nF')

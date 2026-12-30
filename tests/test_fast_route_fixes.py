@@ -155,3 +155,29 @@ def test_optimize_detours_shortens_frozen_detour():
         assert 11.5 <= new_len <= 13.0
     finally:
         r.lib.router_free(r.r)
+
+
+def _joint(end, width=0.10, other_width=0.10, held=False, **kw):
+    """a track going right that ends by one diagonal step on a vertical track of its net"""
+    tracks = [(0, 0, [(0.0, 0.0), (1.95, 0.0), end], width), (0, 0, [(2.0, -3.0), (2.0, 3.0)], other_width)]
+    return tracks, fr.square_joints(tracks, lambda *a: held, **kw)
+
+
+def test_diagonal_last_step_is_squared_onto_the_track_it_joins():
+    before, after = _joint((2.0, 0.05))
+    assert after[0][2] == [(0.0, 0.0), (2.0, 0.0)]
+    assert after[1] == before[1]
+    back = [(n, l, pts[::-1], w) for n, l, pts, w in before]            # the same with the joint at the track's start
+    assert fr.square_joints(back, lambda *a: False)[0][2] == [(2.0, 0.0), (0.0, 0.0)]
+
+
+def test_square_joints_leaves_everything_else_alone():
+    before, after = _joint((2.0, 0.05), held=True)                      # a pad or a via holds the end
+    assert after == before
+    before, after = _joint((2.0, 0.05), other_width=0.02)               # would put copper where there was none
+    assert after == before
+    for net, layer in (1, 0), (0, 1):                                   # another net, another layer
+        tracks = [before[0], (net, layer) + before[1][2:]]
+        assert fr.square_joints(tracks, lambda *a: False) == tracks
+    long_step = [(0, 0, [(0.0, 0.0), (1.8, 0.0), (2.0, 0.2)], 0.10), before[1]]
+    assert fr.square_joints(long_step, lambda *a: False) == long_step

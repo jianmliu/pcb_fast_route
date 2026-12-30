@@ -170,6 +170,45 @@ def _simplify_grid_path(pts):
     return [(mm(x), mm(y)) for x, y in out]
 
 
+def square_joints(tracks, fixed, reach=0.11):
+    """Let a track run straight into the same-net track it joins instead of ending in a tiny diagonal.
+
+    A* ends on a grid cell of the other track and may get there by one last 0.07 mm step; KiCad reports that
+    step as a track with an unconnected end.  tracks: [(net, layer, points, width)], same for the result.
+    fixed(net, layer, point): True where a pad or a via holds the end.  An end moves only within copper that
+    the net has there already, so no clearance changes."""
+    out = [(n, l, [tuple(p) for p in pts], w) for n, l, pts, w in tracks]
+    by_net = collections.defaultdict(list)
+    for i, (n, l, pts, _) in enumerate(out):
+        if len(pts) >= 2:
+            by_net[n, l].append(i)
+    for i, (n, l, pts, w) in enumerate(out):
+        for at_start in (True, False):
+            q = pts[::-1] if at_start else list(pts)
+            if len(q) < 3 or math.dist(q[-2], q[-1]) > reach or fixed(n, l, q[-1]):
+                continue
+            a, b, c = q[-3:]
+            run = math.dist(a, b)
+            if run < 1e-6:
+                continue
+            for k in by_net[n, l]:
+                other = LineString(out[k][2])
+                if k == i or other.distance(Point(c)) > 0.002 or any(math.dist(c, e) < 0.002 for e in out[k][2]):
+                    continue
+                far = b[0] + (b[0] - a[0]) / run * reach, b[1] + (b[1] - a[1]) / run * reach
+                hit = LineString([b, far]).intersection(other)
+                if hit.geom_type != 'Point' or math.dist((hit.x, hit.y), b) < 1e-6:
+                    continue
+                end = round(hit.x, 4), round(hit.y, 4)
+                old = LineString([a, b, c]).buffer(w / 2.0).union(other.buffer(out[k][3] / 2.0)).buffer(0.001)
+                if old.covers(LineString([a, end]).buffer(w / 2.0)):
+                    pts = q[:-2] + [end]
+                    pts = pts[::-1] if at_start else pts
+                    out[i] = (n, l, pts, w)
+                    break
+    return out
+
+
 def _seg_cells(pts_mm):
     """Sample (gx, gy) cells along a polyline for connectivity seeding."""
     out = []
@@ -1678,6 +1717,13 @@ class FastRouter:
         for nid, vis in self.routed_vias.items():
             for x, y in vis:
                 vias.append((nid, x, y))
+
+        def held(nid, L, pt):
+            return (any(v == nid and math.dist((x, y), pt) < VIA_D / 2.0 for v, x, y in vias) or
+                    any(p.net == self.net_names[nid] and L in self.pad_layers[id(p)] and
+                        abs(p.x - pt[0]) <= p.w / 2.0 and abs(p.y - pt[1]) <= p.h / 2.0 for p in self.pads))
+        n_pre = len(PREWIRE['tracks'])                          # what the design fixed stays as drawn
+        tracks[n_pre:] = square_joints(tracks, held)[n_pre:]
 
         unrouted_names = [self.net_names[nid] for nid in failed]
         summary = {
