@@ -3,6 +3,7 @@ import types
 from collections import namedtuple
 
 import pytest
+from shapely.geometry import LineString
 
 from pcb_fast_route import fast_route as fr
 from pcb_fast_route.negotiate import Negotiator
@@ -49,3 +50,20 @@ def test_via_on_a_cut_off_piece_of_the_plane_moves_to_the_main_piece(board):
     n.islands(0)
     assert n.cut_off == [] and tap.whole
     assert max(abs(tap.vias[0][0] - x), abs(tap.vias[0][1] - y)) > .6
+
+
+@pytest.mark.parametrize('groups, together', [((), False), ([['X', 'Y']], True)])
+def test_mates_run_side_by_side(board, groups, together):
+    board.pads = [Pad('A', '1', 'X', 1, 4, .5, .5, 0, 'rect'), Pad('B', '1', 'X', 11, 4, .5, .5, 0, 'rect'),
+                  Pad('C', '1', 'Y', 1, 5, .5, .5, 0, 'rect'), Pad('D', '1', 'Y', 11, 5, .5, .5, 0, 'rect')]
+    n = Negotiator(fr.FastRouter(board), log=lambda s: None, groups=groups)
+    assert n.run(laps=20) == []
+    gap = [LineString(p) for i in n.nets for _, p, _ in i.tracks]
+    assert (gap[0].intersection(gap[1].buffer(.35)).length > 7) == together
+
+
+def test_wide_net_keeps_its_width_where_there_is_room(board):
+    board.width = lambda k: .4 if k == 'X' else .1
+    n = Negotiator(fr.FastRouter(board), log=lambda s: None)
+    assert n.run(laps=20) == []
+    assert {w for i in n.nets for _, _, w in i.tracks if i.name == 'X'} == {.4}

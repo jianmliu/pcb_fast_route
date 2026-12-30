@@ -5,7 +5,10 @@ it stalls, because every single exchange must be an improvement.  Here every net
 each other look for new ones, and a place many want costs more each lap, until the ones with a choice go elsewhere.
 Pads of a plane's net take part: each looks for a place for its via, instead of getting what is left over at the end.
 
-    r = Negotiator(FastRouter(design)); left = r.run()"""
+groups: lists of nets that start and end near each other (bundle.groups makes them).  A line looks where its mates lie
+and pays a little more for each step away from them, so they run side by side and turn together from the first lap on.
+
+    r = Negotiator(FastRouter(design), groups=[['ROW0', 'ROW1']]); left = r.run()"""
 import collections
 import math
 import random
@@ -17,6 +20,7 @@ from shapely.prepared import prep
 
 from . import fast_route as fr
 
+POWER_W = 0.25                  # a wide net that finds no way is tried at this, then at the plain width
 PLANE = 3                       # a layer above the routed ones; its cells are only ever goals: "here is a via to the plane"
 
 
@@ -25,14 +29,16 @@ class Item:
 
     def __init__(self, nid, name, comps, goals, width):
         self.nid, self.name, self.comps, self.goals, self.width = nid, name, comps, goals, width
-        self.tracks, self.vias, self.whole, self.thin = [], [], False, False
+        self.tracks, self.vias, self.whole, self.thin = [], [], False, 0
 
 
 class Negotiator:
-    def __init__(self, router, seed=1, via_cost=300, reach=3.0, log=print, plane_layer=None):
+    def __init__(self, router, seed=1, via_cost=300, reach=3.0, log=print, plane_layer=None, groups=(), away=5):
         if fr.NL <= PLANE:
             raise ValueError('set fast_route.NL to 4 before the FastRouter is made')
         self.r, self.via_cost, self.reach, self.log, self.rnd = router, via_cost, reach, log, random.Random(seed)
+        self.away = away                                # extra cost of a step (a plain one costs 10) not beside a mate
+        self.mates = {n: set(g) - {n} for g in groups for n in g}        # lines meant to run and turn together
         self.exchange_min = 4                           # minutes for the exchange at the end
         self.items, self.plane_layer = [], plane_layer or {}      # {plane net: routed layer its plane is on, or None}
         everything = (0, 0, fr.W - 1, fr.H - 1)
@@ -44,6 +50,7 @@ class Negotiator:
             elif len(comps) > 1:
                 self.items.append(Item(nid, name, comps, None, fr.route.width(name)))
         self.nets = [i for i in self.items if i.goals is None]
+        self.by_name = {i.name: i for i in self.nets}
 
     def _taps(self, nid, name, comps):
         outer, holes = fr.PLANE_SHAPES.get(name) or (fr.D.BOARD_OUTLINE, [])
@@ -78,13 +85,23 @@ class Negotiator:
         it.tracks, it.vias, it.whole = [], [], False
 
     def lay(self, it, price, strict=0, max_iter=15000000):
+        laid = [self.by_name[m] for m in sorted(self.mates.get(it.name, ())) if m in self.by_name and self.by_name[m].tracks] if it.goals is None else []
+        if laid:
+            lib, r, rad = self.r.lib, self.r.r, math.ceil((fr.TRACK_W + fr.CLR) / fr.GRID - 1e-6) + 1
+            lib.router_bundle(r, 0)
+            for m in laid:
+                for L, pts, _ in m.tracks:
+                    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+                        lib.router_beside_seg(r, L, fr.gx(x0), fr.gy(y0), fr.gx(x1), fr.gy(y1), rad)
+            lib.router_bundle(r, self.away)
         it.whole = self._with(it, lambda: self._lay(it, price, strict, max_iter))
+        if laid:
+            self.r.lib.router_bundle(self.r.r, 0)
         return it.whole
 
     def _lay(self, it, price, strict, max_iter):
         r = self.r
         r.lib.router_inside_cost(r.r, max(1, price // 4))
-        wide = max(0, math.ceil((it.width - fr.TRACK_W) / (2 * fr.GRID) - 1e-6))
 
         def way(a, b):
             # first near the straight line, which is quick, then anywhere
@@ -93,7 +110,9 @@ class Negotiator:
             t = min(b[::max(1, len(b) // 400)], key=lambda q: max(x0 - q[1], q[1] - x1, 0) + max(y0 - q[2], q[2] - y1, 0))
             m = int(8 / fr.GRID)
             near = min(*xs, t[1]) - m, min(*ys, t[2]) - m, max(*xs, t[1]) + m, max(*ys, t[2]) + m
-            for w, extra in ((it.width, wide), (fr.TRACK_W, 0)) if wide and not it.thin else ((min(it.width, fr.TRACK_W) if it.thin else it.width, 0),):
+            steps = [w for w in dict.fromkeys((it.width, min(it.width, POWER_W), fr.TRACK_W)) if w <= it.width] if it.goals is None else [it.width, fr.TRACK_W][:1 + (it.width > fr.TRACK_W)]
+            for w in steps[min(it.thin, len(steps) - 1):]:
+                extra = max(0, math.ceil((w - fr.TRACK_W) / (2 * fr.GRID) - 1e-6))
                 for window in (near, (0, 0, fr.W, fr.H))[:1 if it.goals is not None and len(it.goals) > 9000 else 2]:
                     r.lib.router_window(r.r, *window)
                     p = r._run_astar(it.nid, a, b, strict=strict, rip_cost=price, via_cost=self.via_cost, max_iter=max_iter, extra_rad=extra)
@@ -101,8 +120,8 @@ class Negotiator:
                     if p is not None:
                         r._add_path(it.nid, p, w)
                         return p
-                    if extra:                                                   # no room between fine pins; to look again each lap costs most of the time
-                        it.thin = True
+                    if extra and w != steps[-1]:                                # no room between fine pins; to look again each lap costs most of the time
+                        it.thin += 1
                         break
         if it.goals is not None:
             return way(it.comps[0], it.goals) is not None
@@ -133,7 +152,8 @@ class Negotiator:
     def run(self, laps=80, price=30, growth=1.18, top=3000, inc=12, minutes=None):
         """-> items that still clash or found no way; fewest seen is what stays"""
         t0 = time.time()
-        order = sorted(self.items, key=lambda i: (i.goals is not None, sum(map(len, i.comps))))
+        first = {n: min(sorted(m | {n})) for n, m in self.mates.items()}
+        order = sorted(self.items, key=lambda i: (i.goals is not None, i.name not in first, first.get(i.name, ''), sum(map(len, i.comps))))
         self.walled = [i for i in order if not i.whole and not self.lay(i, price)]
         for i in self.walled:
             self.log(f'  no way even alone: {i.name} at {fr.mm(i.comps[0][0][1])}, {fr.mm(i.comps[0][0][2])}')
