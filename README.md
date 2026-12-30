@@ -29,6 +29,8 @@ C-accelerated **45-degree Grid A\* PCB autorouter**, **KRT-inspired Simulated An
   - Groups lines by where both ends lie; clocks, fast pairs, quiet analog lines and supplies are left out
   - Takes them off a finished board together and routes them again: a lane beside a mate is cheaper than any other, crossings get dearer each lap
   - Writes the result only if every line is whole and the score (length, vias, length run alone) is better
+- **EasyEDA Pro boards (`src/pcb_fast_route/easyeda.py`)**: every checker, repair and router here also takes an `.epcb2`, or the `.eprj3` of a project with one board, and writes tracks and vias back into it
+- **Whole boards without a design module (`src/pcb_fast_route/autoroute.py`)**: routes a placed `.kicad_pcb` or EasyEDA Pro board in one command, then checks clearances, holes and that every net is whole
 - **Simulation (`src/pcb_fast_route/sim.py`)**: line impedance and crosstalk from a 2D field solution, supply droop with ngspice
 - **JLCPCB SMT, CPL Polarity & Fab Archive Verifier (`src/pcb_fast_route/cpl_check.py`)**:
   - Verifies every pin of every polarized SMD part in CPL `(Mid X, Mid Y, Layer, Rotation)` against EasyEDA footprint pad coordinates (catching 180° symmetric flips that JLCONE reports as `0 dangers`), checks 2-pin `R_`/`C_` axis orientation, enforces 1:1 BOM↔CPL parity with zero DNP leak, checks outward-facing edge connectors, verifies separate `*-PTH.drl` / `*-NPTH.drl` Excellon drill files, and checks silkscreen-to-hole clearance
@@ -103,9 +105,28 @@ kicad-cli pcb drc --refill-zones --save-board --severity-all new.kicad_pcb
 ```
 On two dense 4-layer boards of about 85 mm that were already routed, the length that grouped lines run alone fell by about 30 to 40 %, for 1 to 4 % more track and up to one via in five more (a higher `--via-mm` trades one for the other). On a new board, use it once the supplies and fast lines lie, while there is room. It uses the two outer layers only.
 
+### 6. Route a Placed Board, KiCad or EasyEDA Pro
+```bash
+PYTHONPATH=src python -m pcb_fast_route.autoroute board.kicad_pcb -o routed.kicad_pcb --track 0.2 --neck 0.15 --width 'VBUS=0.5'
+PYTHONPATH=src python -m pcb_fast_route.autoroute project/pcb/PCB1.epcb2 -o project/pcb/PCB1.epcb2      # keeps PCB1.epcb2.bak
+```
+What is already routed stays; `--again NET,...` takes nets away first, `--skip NET,...` leaves them to a pour. Exit code 1 while a net is open or a gap is too small.
+
+**EasyEDA Pro** (4.x project folders, `.eprj3` with `pcb/*.epcb2`):
+```bash
+PYTHONPATH=src python -m pcb_fast_route.easyeda info  PCB1.epcb2                        # what was read, and what was not understood
+PYTHONPATH=src python -m pcb_fast_route.si_pi check   PCB1.epcb2 si_pi.json              # likewise eng_check, pdn_check, si_pi_fix, bundle
+PYTHONPATH=src python -m pcb_fast_route.easyeda kicad PCB1.epcb2 -o board.kicad_pcb      # to work on it as a KiCad board
+PYTHONPATH=src python -m pcb_fast_route.easyeda back  PCB1.epcb2 board.kicad_pcb -o PCB1.epcb2
+```
+- Close the board in EasyEDA before writing to its file. Afterwards open it, rebuild the pours and run the DRC there: touched pours are marked as not filled.
+- Only tracks and vias go back, added at the end of the file as EasyEDA does itself. Parts, nets, rules and outline stay as they are; a KiCad copy with moved parts is refused.
+- Rules are the board's default ones. Net classes and rules for single nets are not read: give wide nets with `--width`.
+- Not supported: blind and buried vias, more than three routed layers (both outer ones and one inner), text and pictures on copper (reported by `info`), the old `.epro` and `.json` formats.
+
 ## Repository Layout
 ```
-├── plugin.json                            # Agent plugin manifest (v0.4.0)
+├── plugin.json                            # Agent plugin manifest (v0.5.0)
 ├── pyproject.toml                         # Python package configuration
 ├── Makefile                               # Build & test targets
 ├── src/pcb_fast_route/
@@ -121,6 +142,8 @@ On two dense 4-layer boards of about 85 mm that were already routed, the length 
 │   ├── si_pi.py                           # Return paths, buses, current, grounds; gate for order files
 │   ├── si_pi_fix.py                       # Repairs for the findings
 │   ├── bundle.py                          # Lines that go the same way, routed side by side
+│   ├── easyeda.py                         # EasyEDA Pro .epcb2 reader, KiCad converter, write-back of tracks and vias
+│   ├── autoroute.py                       # Routes a placed KiCad or EasyEDA Pro board without a design module
 │   ├── sim.py                             # Line impedance, crosstalk, supply droop
 │   └── cpl_check.py                       # JLCPCB CPL pin-1 polarity, BOM parity, connector & drill verifier
 ├── benchmarks/                            # Comparison with DeepPCB (needs a clone)
@@ -136,6 +159,7 @@ On two dense 4-layer boards of about 85 mm that were already routed, the length 
     ├── test_fast_route_fixes.py           # Rip-up symmetry, plane-blocker protection & detour shortening tests
     ├── test_pdn_and_eng_check.py          # 2D Laplace PDN, engineering/SI gates & track-widening tests
     ├── test_bundle.py                     # Grouping, side-by-side routing and clean-up of old copper
+    ├── test_easyeda.py                    # EasyEDA Pro boards: read, routed, written back
     ├── test_si_pi.py                      # Checks, repairs and simulations on small drawn boards
     └── test_cpl_and_fab_check.py          # JLCPCB CPL pin-1 flip, connector-mouth, separate-drill & silk tests
 ```

@@ -1,6 +1,6 @@
 {
   "name": "pcb-autoroute",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "C-accelerated 45-degree Grid A* PCB autorouter, SA placement optimizer, post-route 2D-Laplace PDN/SI/detour/crosstalk engineering checks with repairs and droop simulation, JLCPCB CPL pin-1 & drill DFM gates, and 4-layer KiCad convergence skill.",
   "skills": [
     "skills/pcb-autoroute"

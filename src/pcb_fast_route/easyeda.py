@@ -122,7 +122,8 @@ def points(path):
         g = box(x, y - h, x + w, y)
         r = min(r or 0, w / 2, h / 2)
         if r > 0:
-            g = g.buffer(-r + 1e-6).buffer(r - 1e-6, quad_segs=9)
+            g = box(x + r, y - h + r, x + w - r, y - r) if w > 2 * r and h > 2 * r else LineString([(x + r, y - h + r), (x + w - r, y - r)])
+            g = g.buffer(r, quad_segs=9) if g.length else Point(x + r, y - r).buffer(r, quad_segs=9)
         c, s = math.cos(math.radians(rot)), math.sin(math.radians(rot))
         return [(x + (u - x) * c - (v - y) * s, y + (u - x) * s + (v - y) * c) for u, v in g.exterior.coords]
     if path[0] == 'CIRCLE':
@@ -136,7 +137,8 @@ def points(path):
             out.append((path[i], path[i + 1]))
             i += 2
         elif how in ('ARC', 'CARC'):
-            out += _arc(out[-1], (path[i + 1], path[i + 2]), path[i])
+            a = path[i] if abs(path[i]) <= 360 else path[i] / 10                 # the fill of a plane has tenths of a degree
+            out += _arc(out[-1], (path[i + 1], path[i + 2]), a)
             i += 3
         elif how == 'C':
             out += _bezier(out[-1], *(tuple(path[i + k:i + k + 2]) for k in (0, 2, 4)))
@@ -221,6 +223,7 @@ class Source:
         if len(boards) != 1:
             raise ValueError(f'{self.path}: {len(boards)} boards in this file, not one')
         self.doc = doc = boards[0]
+        self.devices = {d.uuid: d for d in self.docs if d.type == 'DEVICE'}
         self.prints = {d.uuid: d for d in self.docs if d.type == 'FOOTPRINT'}
         self.odd = collections.Counter()                                        # what is on copper and not understood
         self._layers()
@@ -263,7 +266,7 @@ class Source:
         for r in self.doc.all('PAD_NET'):
             _, part, num, pad = json.loads(r.id)
             nets[part, pad] = nets[part, None, num] = r.body.get('padNet') or ''
-        self.parts, self.pads = {}, []
+        self.parts, self.pads, self.missing = {}, [], []
         self.drawings = [(r, Place(), None) for r in self.doc.all('FILL', 'REGION', 'STRING', 'IMAGE', 'TEARDROP')]
         for r in self.doc.all('PAD'):
             b = r.body
@@ -276,8 +279,9 @@ class Source:
             if not value and b.get('attrs', {}).get('DeviceName'):
                 value = json.loads(b['attrs']['DeviceName']).get('name') or ''
             self.parts[c.id] = ref, value, place
-            fp = self.prints.get(a.get('Footprint'))
+            fp = self.prints.get(a.get('Footprint')) or self.prints.get(self._device(a, b).get('Footprint'))
             if fp is None:
+                self.missing.append(ref)
                 self.odd[f'{ref}: footprint not in the file'] += 1
                 continue
             for r in fp.all('PAD'):
@@ -286,6 +290,17 @@ class Source:
                 self.pads.append(PadAt(c.id, p['num'], net, *place.at(p['centerX'], p['centerY']), place.turned(p['padAngle']), place.layer(p['layerId']),
                                        place.bottom, p))
             self.drawings += [(r, place, c.id) for r in fp.all('LINE', 'ARC', 'POLY', 'FILL', 'REGION', 'STRING', 'IMAGE', 'VIA')]
+
+    def _device(self, attrs, body):
+        """attributes of the part's device: a part names its own footprint only where that is not the device's"""
+        ident = attrs.get('Device')
+        if ident not in self.devices:
+            try:
+                ident = json.loads((body.get('attrs') or {}).get('DeviceName') or '{}').get('uuid')
+            except ValueError:
+                return {}
+        doc = self.devices.get(ident)
+        return next((r.body.get('attributes') or {} for r in doc.all('META')), {}) if doc else {}
 
     def _edges(self):
         """outline and slots as rings and open lines"""
@@ -715,6 +730,8 @@ def write_back(source, kicad_text, out):
     if pathlib.Path(out).suffix.lower() != '.epcb2':
         raise ValueError(f'{out}: write an .epcb2; it takes the place of the one in the pcb folder of the project')
     src = source if isinstance(source, Source) else Source(source)
+    if src.missing:
+        raise ValueError(f'no footprint in the file for {", ".join(src.missing)}: tracks could run into their pads')
     was, now = Board(src.path, to_kicad(src)), Board(src.path, kicad_text)
     where = lambda b: sorted((p.ref, p.num, p.net, round(p.x, 2), round(p.y, 2)) for p in b.pads)
     if len(was.pads) != len(now.pads) or any(math.dist(a[3:], b[3:]) > 0.02 or a[:3] != b[:3] for a, b in zip(where(was), where(now))):

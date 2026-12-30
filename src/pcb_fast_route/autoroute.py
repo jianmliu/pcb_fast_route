@@ -89,6 +89,22 @@ class Router(fast_route.FastRouter):
                     self.lib.router_force_stat_box(self.r, l, fast_route.gx(p.x - p.w / 2), fast_route.gy(p.y - p.h / 2),
                                                    fast_route.gx(p.x + p.w / 2), fast_route.gy(p.y + p.h / 2), self.NID[p.net] + 1)
 
+    def rest_of_planes(self):
+        """pads of a plane's net that found no room for a via of their own: a track to the nearest copper that has one"""
+        for net, (outer, inner) in fast_route.PLANE_SHAPES.items():
+            nid, plane = self.NID[net], Polygon(outer, inner)
+            down = {(fast_route.gx(x), fast_route.gy(y)) for x, y in self.routed_vias[nid]}
+            down |= {(fast_route.gx(p.x), fast_route.gy(p.y)) for p in self.pads if p.net == net and p.drill > 0 and plane.contains(Point(p.x, p.y))}
+            on, off = [], []
+            for c in self._net_components(nid):
+                (on if any(q[1:] in down for q in c) else off).append(c)
+            on = [q for c in on for q in c]
+            for c in sorted(off, key=len) if on else ():
+                path = self._run_astar(nid, c, on, strict=1, max_iter=1500000)
+                if path is not None:
+                    self._add_path(nid, path, fast_route.TRACK_W)
+                    on += c
+
 
 class Job:
     def __init__(self, board, rules=None, skip=(), again=(), widths=()):
@@ -102,6 +118,8 @@ class Job:
         self.vias = [v for v in b.vias if id(v) not in gone]
         if any(len(v.layers) < len(b.layers) for v in self.vias):
             raise ValueError('the board has blind or buried vias; the router knows only vias through the whole board')
+        if easyeda.is_easyeda(b.path) and (lost := easyeda.Source(b.path).missing):
+            raise ValueError(f'no footprint in the file for {", ".join(lost)}: their pads cannot be seen')
         self.dx, self.dy, x1, y1 = b.size
         self.w, self.h = x1 - self.dx, y1 - self.dy
         inner = b.layers[1:-1]
@@ -130,15 +148,21 @@ class Job:
     def width(self, net):
         return next((w for p, w in reversed(self.widths) if fnmatch.fnmatchcase(net, p)), self.rules['width'])
 
-    def route(self):
+    def route(self, extra=0.0):
         """the board in the form FastRouter reads"""
         b, r, index = self.b, self.rules, {l: i for i, l in enumerate(self.layer)}
         pads, copper, holes = [], [], []
         for p in b.pads:
             g = self.shift(p.shape)
             on = tuple(index[l] for l in p.layers if l in index)
+            if not on and p.layers:
+                copper.append((p.net, (), g))
             if p.drill and not p.plated:
-                holes.append((p.x - self.dx, p.y - self.dy, max(p.drill, math.sqrt(4 * p.shape.area / math.pi))))
+                x0, y0, x1, y1 = p.shape.bounds
+                if abs((x1 - x0) - (y1 - y0)) < 0.01:
+                    holes.append((p.x - self.dx, p.y - self.dy, max(p.drill, x1 - x0)))
+                else:
+                    copper.append(('', (0, 1, 2), g.buffer(max(0.0, 0.32 - r['clearance']))))
                 continue
             if not on:
                 continue
@@ -152,8 +176,10 @@ class Job:
             copper.append((v.net, (0, 1, 2), Point(x, y).buffer(v.size / 2)))
         wires = []
         for t in self.tracks:
-            if t.layer in index:
-                line = self.shift(t.line)
+            line = self.shift(t.line)
+            if t.layer not in index:
+                copper.append((t.net, (), line.buffer(t.width / 2)))             # a via must keep off it all the same
+            else:
                 copper.append((t.net, (index[t.layer],), line.buffer(t.width / 2)))
                 if t.net:
                     wires.append((t.net, index[t.layer], list(line.coords), t.width))
@@ -183,12 +209,22 @@ class Job:
         self.via_keep = via_keep
         wide = {n for n in names if self.width(n) > r['width']}
         return types.SimpleNamespace(
-            D=D, BOARD_W=self.w, BOARD_H=self.h, CLR=r['clearance'], TRACK_W=r['min_width'], VIA_D=r['via'], VIA_DRILL=r['drill'], pads=pads,
+            D=D, BOARD_W=self.w, BOARD_H=self.h, CLR=r["clearance"] + extra, TRACK_W=r['min_width'], VIA_D=r['via'], VIA_DRILL=r['drill'], pads=pads,
             net_names=names, NID={n: i for i, n in enumerate(names)}, POWER_NETS=wide, width=self.width, G=fast_route.GRID), copper
 
     def run(self, laps=55):
-        """routes; self.new_tracks [(net, layer, width, points)], self.new_vias [(net, x, y, size, drill)], self.open [(net, pieces)]"""
-        route, copper = self.route()
+        """routes; self.new_tracks [(net, layer, width, points)], self.new_vias [(net, x, y, size, drill)], self.open [(net, pieces)].
+        The router works on a grid and joins pads off it with short pieces, so a gap may come out a little small: then once more with some to spare."""
+        self._run(laps, 0.0)
+        if self.near():
+            first = self.new_tracks, self.new_vias, self.open, len(self.open) + len(self.near())
+            self._run(laps, 0.015)
+            if len(self.open) + len(self.near()) >= first[3]:
+                self.new_tracks, self.new_vias, self.open = first[:3]
+        return self
+
+    def _run(self, laps, extra):
+        route, copper = self.route(extra)
         for net in route.net_names:                                             # a net to leave open has one pad less to look for
             if _match(net, self.skip):
                 route.pads = [p._replace(net='') if p.net == net else p for p in route.pads]
@@ -196,6 +232,7 @@ class Job:
         for ko in self.via_keep:
             fr._stamp_mask(*fast_route._rasterize_poly(list(ko)), (0,), fast_route.WALL, is_via=True)
         fr.run(max_laps=laps)
+        fr.rest_of_planes()
         r = self.rules
         at = lambda p: (round(p[0] + self.dx, 4), round(p[1] + self.dy, 4))
         name = route.net_names
@@ -205,7 +242,6 @@ class Job:
         fr.lib.router_free(fr.r)
         fr.r = None
         self.open = [(n, k) for n, k in self.pieces().items() if k > 1 and not _match(n, self.skip)]
-        return self
 
     def _items(self):
         """(net, layers, copper, new) of all there is"""
@@ -246,8 +282,8 @@ class Job:
         return out
 
     def near(self):
-        """[(net, net, layer, distance, x, y)] of new copper closer to another net than the rule"""
-        items = list(self._items())
+        """[(net, what, layer, distance, x, y)] of new copper and holes closer to something else than the rules allow"""
+        b, items = self.b, list(self._items())
         need, out = self.rules['clearance'] - 0.002, []
         tree = STRtree([g for _, _, g, _ in items])
         for i, (net, layers, g, new) in enumerate(items):
@@ -262,6 +298,18 @@ class Job:
             if self.b.edges.distance(g) < 0.2:
                 p = g.representative_point()
                 out.append((net, 'board edge', layers[0], round(self.b.edges.distance(g), 3), round(p.x, 2), round(p.y, 2)))
+        holes = [(Point(p.x, p.y).buffer(p.drill / 2) if p.plated else p.shape, p.x, p.y) for p in b.pads if p.drill]
+        holes += [(Point(v.x, v.y).buffer(v.drill / 2), v.x, v.y) for v in self.vias]
+        new = [(n, Point(x, y).buffer(d / 2), x, y) for n, x, y, _, d in self.new_vias]
+        bare = [p.shape for p in b.pads if p.drill and not p.plated]
+        for k, (net, g, x, y) in enumerate(new):
+            for h, u, v in holes + [q[1:] for q in new[:k]]:
+                if g.distance(h) < self.rules['hole_gap'] - 0.005:
+                    out.append((net, 'another hole', b.layers[0], round(g.distance(h), 3), round(x, 2), round(y, 2)))
+        for net, layers, g, fresh in items:
+            for h in bare if fresh else ():
+                if g.distance(h) < 0.2:
+                    out.append((net, 'an unplated hole', layers[0], round(g.distance(h), 3), round(h.centroid.x, 2), round(h.centroid.y, 2)))
         return out
 
     def save(self, path):
