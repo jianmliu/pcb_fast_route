@@ -1,4 +1,4 @@
-"""Read a routed .kicad_pcb into plain geometry (no KiCad needed), and write tracks and vias back into it.
+"""Read a routed .kicad_pcb, or an EasyEDA Pro board, into plain geometry (neither program needed), and write tracks and vias back into it.
 
 Positions are millimetres in KiCad's board frame (y downward).  Tested on files of KiCad 7 to 10.
 """
@@ -10,6 +10,8 @@ import re
 from shapely import make_valid
 from shapely.geometry import LineString, MultiPoint, Point, Polygon, box
 from shapely.ops import unary_union
+
+from . import easyeda
 
 _TOKEN = re.compile(r'\(|\)|"(?:[^"\\]|\\.)*"|[^\s()"]+')
 
@@ -81,10 +83,9 @@ def _polygons(g):
 
 
 class Board:
-    def __init__(self, path):
+    def __init__(self, path, text=None):
         self.path = str(path)
-        with open(path, encoding='utf-8') as f:
-            self.text = f.read()
+        self.text = easyeda.board_text(path) if text is None else text
         t = self.tree = parse(self.text)
         self.layers = [k[1] for k in kid(t, 'layers') if type(k) is Node and k[1].endswith('.Cu')]
         self.layers.sort(key=lambda n: (n == 'B.Cu', n != 'F.Cu', int(re.sub(r'\D', '', n.split('_')[0]) or 0)))
@@ -270,7 +271,8 @@ class Board:
 
     def save(self, path, tracks=(), vias=(), remove=()):
         """Write a copy: tracks [(net, layer, width, [points])], vias [(net, x, y, size, drill)], remove [Track or Via].
-        Zone fills are not redone: let KiCad refill them (B, or kicad-cli pcb drc --refill-zones --save-board)."""
+        Zone fills are not redone: let KiCad refill them (B, or kicad-cli pcb drc --refill-zones --save-board).
+        A path that ends in .epcb2 writes an EasyEDA board, for a board that was read from one."""
         text = self.text
         for a, b in sorted((t.span for t in remove), reverse=True):
             text = text[:a] + text[b:]
@@ -282,8 +284,11 @@ class Board:
         for net, x, y, size, drill in vias:
             new.append(f'\t(via (at {x:.4f} {y:.4f}) (size {size}) (drill {drill}) (layers "F.Cu" "B.Cu") {self._net_ref(net)})')
         end = text.rstrip().rfind(')')
+        text = text[:end] + '\n'.join(new) + '\n)\n'
+        if easyeda.is_easyeda(path):
+            return easyeda.write_back(self.path, text, path)
         with open(path, 'w', encoding='utf-8') as f:
-            f.write(text[:end] + '\n'.join(new) + '\n)\n')
+            f.write(text)
 
 
 class NetGraph:

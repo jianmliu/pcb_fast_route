@@ -28,6 +28,7 @@ from pathlib import Path
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import polygonize, unary_union
 
+from .easyeda import board_text, is_easyeda, write_back
 from .pdn_check import solve_merged_2d_pdn
 from .sexpr import find, find_all, iter_sexpr_blocks, parse
 
@@ -126,7 +127,7 @@ def _make_pad_poly(px: float, py: float, pw: float, ph: float, rot_deg: float, s
 def read_board_geometry(pcb_path: str | Path) -> BoardGeometry:
     """Parse footprints, pads, tracks, vias, board outline, NPTH holes, and silkscreen from `.kicad_pcb`."""
     path = Path(pcb_path)
-    txt = path.read_text(encoding="utf-8")
+    txt = board_text(path)
     tree = parse(txt)
     net_table: dict[str, str] = {}
     for n in find_all(tree, "net"):
@@ -726,7 +727,7 @@ def apply_track_widening_to_pcb(pcb_path: str | Path, out_path: str | Path | Non
     if not upgrades and dst == src:
         return plan
 
-    txt = src.read_text(encoding="utf-8")
+    txt = board_text(src)
     out_chunks = []
     last = 0
     seg_idx = 0
@@ -770,7 +771,10 @@ def apply_track_widening_to_pcb(pcb_path: str | Path, out_path: str | Path | Non
         else:
             break
     out_chunks.append(txt[last:])
-    dst.write_text("".join(out_chunks), encoding="utf-8")
+    if is_easyeda(dst):
+        write_back(src, "".join(out_chunks), dst)
+    else:
+        dst.write_text("".join(out_chunks), encoding="utf-8")
     return plan
 
 
