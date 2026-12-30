@@ -303,6 +303,8 @@ class Fixer:
             viable &= free >= r['via'] / 2 + r['clearance']
         for v in b.vias:                                        # hole to hole
             viable &= np.hypot(X - v.x, Y - v.y) >= (v.drill + r['drill']) / 2 + r['hole_gap']
+        for _, x, y, _, drill in self.vias:                     # those of the ways laid before this one, too
+            viable &= np.hypot(X - x, Y - y) >= (drill + r['drill']) / 2 + r['hole_gap']
         for p in b.pads:                                        # no open via in a solder pad
             if p.net == net and not p.drill:
                 i0, j0, i1, j1 = (int(v) for v in ((p.shape.bounds[0] - x0) / g - 5, (p.shape.bounds[1] - y0) / g - 5,
