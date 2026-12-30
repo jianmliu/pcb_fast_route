@@ -25,6 +25,7 @@ import shapely
 from scipy.ndimage import distance_transform_edt
 from shapely.geometry import LineString, Point
 
+from . import easyeda
 from .kicad_board import Board
 from .si_pi import Check, _end
 
@@ -33,7 +34,10 @@ RULES = {'clearance': 0.13, 'edge': 0.3, 'via': 0.5, 'drill': 0.3, 'hole_gap': 0
 
 
 def project_rules(path):
-    """clearance, edge and hole distance from the .kicad_pro beside the board, the widest net class counting for all"""
+    """clearance, edge and hole distance from the .kicad_pro beside the board, the widest net class counting for all; of an EasyEDA board from the file itself"""
+    if easyeda.is_easyeda(path):
+        r = easyeda.Source(path).rules()
+        return {k: r[k] + 0.005 * (k == 'clearance') for k in ('clearance', 'hole_gap') if k in r}
     try:
         with open(os.path.splitext(path)[0] + '.kicad_pro', encoding='utf-8') as f:
             d = json.load(f)

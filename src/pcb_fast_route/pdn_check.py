@@ -28,6 +28,7 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
+from .easyeda import board_text
 from .sexpr import find, find_all, iter_sexpr_blocks, parse
 
 
@@ -48,7 +49,7 @@ def parse_kicad_pcb_net(pcb_path: str | Path, net_name: str):
       vias: [(x, y, size_mm, drill_mm), ...]
       pads: [(ref, pin, wx, wy, pw, ph, shape_name, pad_angle_deg, [layers]), ...]
     """
-    txt = Path(pcb_path).read_text(encoding="utf-8")
+    txt = board_text(pcb_path)
     net_table: dict[str, str] = {}
     for blk in iter_sexpr_blocks(txt, "net"):
         n = parse(blk)

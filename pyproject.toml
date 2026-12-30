@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pcb-fast-route"
-version = "0.4.0"
+version = "0.5.0"
 description = "C-accelerated 45-degree Grid A* PCB autorouter, SA placement optimizer, 2D-Laplace PDN/SI engineering checker with repairs and simulation, JLCPCB CPL/DFM verifier, and Agent Skill"
 readme = "README.md"
 license = { text = "MIT" }
@@ -13,6 +13,7 @@ dependencies = [
     "numpy>=1.24",
     "scipy>=1.10",
     "shapely>=2.0",
+    "matplotlib>=3.7",
 ]
 
 [project.optional-dependencies]
