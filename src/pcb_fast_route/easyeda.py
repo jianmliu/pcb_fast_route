@@ -230,6 +230,7 @@ class Source:
         self.nets = sorted({json.loads(r.id)[1] if r.id.startswith('[') else r.id for _, r in doc.live.values() if r.type == 'NET'} - {''})
         self.copper = [c for r in doc.all('LINE', 'ARC', 'POLY') if (c := self._copper(r))]
         self.vias = doc.all('VIA')
+        self.blind = sum(v.body.get('viaType') == 'BLIND' for v in self.vias)
         self._parts()
         self._edges()
 
