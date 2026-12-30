@@ -122,6 +122,8 @@ PYTHONPATH=src python -m pcb_fast_route.easyeda back  PCB1.epcb2 board.kicad_pcb
 - Close the board in EasyEDA before writing to its file. Afterwards open it, rebuild the pours and run the DRC there: touched pours are marked as not filled.
 - Only tracks and vias go back, added at the end of the file as EasyEDA does itself. Parts, nets, rules and outline stay as they are; a KiCad copy with moved parts is refused.
 - Rules are the board's default ones. Net classes and rules for single nets are not read: give wide nets with `--width`.
+- EasyEDA's DRC (seen in 4.1.148) does not report vias inside a region that forbids vias. The router here keeps them out.
+- Tried on a 13-part, 4-layer test board with parts on both sides, turned parts, slots, keep-outs and an inner plane: 62 pads read within 0.1 mil of what EasyEDA itself says, and after routing, write-back and a pour rebuild EasyEDA Pro 4.1.148 reports 0 DRC messages and no open net (31 open before).
 - Not supported: blind and buried vias, more than three routed layers (both outer ones and one inner), text and pictures on copper (reported by `info`), the old `.epro` and `.json` formats.
 
 ## Repository Layout
