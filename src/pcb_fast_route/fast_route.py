@@ -90,6 +90,12 @@ def _load_lib():
     lib.router_dyn_seg.argtypes = [vp, i32, i32, i32, i32, i32, i32, i32, u16, i32]
     lib.router_dyn_via.argtypes = [vp, i32, i32, i32, i32, u16, i32]
     lib.router_bump_hist.argtypes = [vp, i32, i32, i32, i32, i32]
+    lib.router_bundle.argtypes = [vp, i32]
+    lib.router_window.argtypes = [vp, i32, i32, i32, i32]
+    lib.router_keep_hist.argtypes = [vp, i32]
+    lib.router_inside_cost.argtypes = [vp, i32]
+    lib.router_beside_seg.argtypes = [vp, i32, i32, i32, i32, i32, i32]
+    lib.router_cost_run.argtypes = [vp, i32, i32, i32, i32, i32]
     lib.router_set_layer_cost.argtypes = [vp, i32, i32, i32]
     lib.router_via_free.argtypes = [vp, i32, i32, u16]
     lib.router_via_free.restype = i32
