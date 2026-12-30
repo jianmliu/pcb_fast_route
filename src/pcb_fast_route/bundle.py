@@ -172,6 +172,16 @@ def _bridge(pads, tracks, vias, layers, memo):
 
 def prune(pads, tracks, vias, layers):
     """without what leads nowhere; pads that were joined stay joined"""
+    size = lambda: (len(tracks), len(vias), round(sum(t.line.length for t in tracks), 3))
+    for _ in range(6):                                              # what goes may leave a loose end behind
+        was = size()
+        tracks, vias = _prune(pads, tracks, vias, layers)
+        if size() == was:
+            break
+    return tracks, vias
+
+
+def _prune(pads, tracks, vias, layers):
     memo, fine = {}, []
     joined = lambda ts, vs: sorted(sorted(i for i in o if i < len(pads)) for o in pieces(pads, ts, vs, layers, True, memo) if min(o) < len(pads))
     tracks, vias = _bridge(pads, tracks, vias, layers, memo), list(vias)
@@ -208,12 +218,13 @@ def prune(pads, tracks, vias, layers):
         joined(tracks, vias)
     tracks = shorts(tracks)
     for v in list(vias):
-        on = {l for k in tracks if len(pieces([], [k], [v], layers, True, memo)) == 1 for l in memo[id(k)][0][0]} | {l for p in pads if p.shape.distance(Point(v.x, v.y)) < v.size / 2 for l in p.layers}
-        rest = [k for k in vias if k is not v]
-        if len(on) < 2:                                             # perhaps two tracks met on it that touch by themselves
-            ts = _bridge(pads, tracks, rest, layers, memo)
-            if joined(ts, rest) == want:
-                tracks, vias = ts, rest
+        at, rest = Point(v.x, v.y), [k for k in vias if k is not v]
+        on = [k for k in tracks if len(pieces([], [k], [v], layers, True, memo)) == 1]
+        if len({k.layer for k in on} | {l for p in pads if p.shape.distance(at) < v.size / 2 for l in p.layers}) < 2:
+            if joined(tracks, rest) != want:                        # tracks of one layer met on it: join them there without it
+                ways = [(k, shapely.shortest_line(k.line, at)) for k in on]
+                tracks = tracks + [k._replace(line=w) for k, w in ways if w.length > 1e-3]
+            vias = rest if joined(tracks, rest) == want else vias
     return tracks, vias
 
 

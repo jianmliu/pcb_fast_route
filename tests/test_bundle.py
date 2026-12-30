@@ -97,7 +97,7 @@ def test_copper_that_joins_by_its_edge_stays_joined(tmp_path):
 
 
 def test_a_via_on_one_layer_only_goes(tmp_path):
-    f = draw(tmp_path, [('U1', 'A', 4, 10), ('J1', 'A', 20, 10)], [('A', 'B.Cu', 4, 10, 10, 10), ('A', 'B.Cu', 10.05, 10.06, 20, 10)], [('A', 10, 10)])
+    f = draw(tmp_path, [('U1', 'A', 4, 10), ('J1', 'A', 20, 10)], [('A', 'B.Cu', 4, 10, 10, 10), ('A', 'B.Cu', 10.1, 10.12, 20, 10)], [('A', 10, 10)])
     b = Board(f)
     ts, vs = B.prune(b.of('A')[2], *b.of('A')[:2], b.layers)
     assert not vs and len(B.pieces(b.of('A')[2], ts, vs, b.layers, firm=True)) == 1
