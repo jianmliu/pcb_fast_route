@@ -218,3 +218,26 @@ def test_a_part_without_footprint_stops_the_router(tmp_path):
     f = board(tmp_path, parts=PARTS + [('U9', 'lost', 1700, 900, 0, 1, {'1': 'A'})])
     with pytest.raises(ValueError, match='U9'):
         autoroute.Job(Board(f))
+
+
+def test_blind_vias_stop_the_router(tmp_path):
+    via = {'netName': 'A', 'ruleName': 'v', 'centerX': 100, 'centerY': 100, 'holeDiameter': 12, 'viaDiameter': 24, 'viaType': 'BLIND'}
+    with pytest.raises(ValueError, match='blind'):
+        autoroute.Job(Board(board(tmp_path, (15, 16), extra=[('VIA', 'v', via)])))
+
+
+def test_a_skipped_net_stays_open_even_with_loose_tracks(tmp_path):
+    f = board(tmp_path, extra=[('LINE', 'x', line('A', 1, 100, 1100, 300, 1100)), ('LINE', 'y', line('A', 1, 1600, 1100, 1800, 1100))])
+    job = autoroute.Job(Board(f), skip=['A']).run()
+    assert job.new_tracks and not any(t[0] == 'A' for t in job.new_tracks) and not any(v[0] == 'A' for v in job.new_vias)
+    assert not job.open and not job.near()
+
+
+def test_a_gap_beside_a_plane_is_not_a_connection(tmp_path):
+    whole = {'fill': [{'netName': 'GND', 'path': [['R', 20, 1180, 1000, 1160, 0, 0]]}]}
+    parts = [('J1', 'plug', 960, 600, 0, 1, {'2': 'GND'}), ('J2', 'plug', 200, 600, 0, 1, {'2': 'GND'})]     # J1's pad starts 10 mil beside the plane
+    job = autoroute.Job(Board(board(tmp_path, (15, 16), (16,), parts=parts, extra=[('LAYER_FILL', ['LAYER_FILL', 16], whole)])))
+    job.new_tracks, job.new_vias = [], []
+    assert job.pieces()['GND'] == 2
+    job.run()
+    assert job.new_tracks and job.pieces()['GND'] == 1 and not job.open

@@ -94,7 +94,8 @@ class Router(fast_route.FastRouter):
         for net, (outer, inner) in fast_route.PLANE_SHAPES.items():
             nid, plane = self.NID[net], Polygon(outer, inner)
             down = {(fast_route.gx(x), fast_route.gy(y)) for x, y in self.routed_vias[nid]}
-            down |= {(fast_route.gx(p.x), fast_route.gy(p.y)) for p in self.pads if p.net == net and p.drill > 0 and plane.contains(Point(p.x, p.y))}
+            down |= {(fast_route.gx(p.x), fast_route.gy(p.y)) for p in self.pads if p.net == net and p.drill > 0
+                     and plane.intersects(p.copper or Point(p.x, p.y).buffer(p.w / 2))}
             on, off = [], []
             for c in self._net_components(nid):
                 (on if any(q[1:] in down for q in c) else off).append(c)
@@ -109,6 +110,9 @@ class Router(fast_route.FastRouter):
 class Job:
     def __init__(self, board, rules=None, skip=(), again=(), widths=()):
         self.b = b = board
+        source = easyeda.Source(b.path) if easyeda.is_easyeda(b.path) else None
+        if source and source.missing:
+            raise ValueError(f'no footprint in the file for {", ".join(source.missing)}: their pads cannot be seen')
         self.rules = r = {**RULES, **board_rules(b.path), **{k: v for k, v in (rules or {}).items() if v}}
         r['min_width'] = min(r['min_width'], r['width'])
         self.skip, self.widths = skip, list(widths)
@@ -116,10 +120,8 @@ class Job:
         gone = set(map(id, self.gone))
         self.tracks = [t for t in b.tracks if id(t) not in gone]
         self.vias = [v for v in b.vias if id(v) not in gone]
-        if any(len(v.layers) < len(b.layers) for v in self.vias):
+        if source and source.blind or any(len(v.layers) < len(b.layers) for v in self.vias):
             raise ValueError('the board has blind or buried vias; the router knows only vias through the whole board')
-        if easyeda.is_easyeda(b.path) and (lost := easyeda.Source(b.path).missing):
-            raise ValueError(f'no footprint in the file for {", ".join(lost)}: their pads cannot be seen')
         self.dx, self.dy, x1, y1 = b.size
         self.w, self.h = x1 - self.dx, y1 - self.dy
         inner = b.layers[1:-1]
@@ -228,6 +230,8 @@ class Job:
         for net in route.net_names:                                             # a net to leave open has one pad less to look for
             if _match(net, self.skip):
                 route.pads = [p._replace(net='') if p.net == net else p for p in route.pads]
+        wires = route.D.PREWIRE                                                 # its tracks stay in `copper`, as something to keep off
+        wires['tracks'] = [t for t in wires['tracks'] if not _match(t[0], self.skip)]
         fr = Router(route, copper)
         for ko in self.via_keep:
             fr._stamp_mask(*fast_route._rasterize_poly(list(ko)), (0,), fast_route.WALL, is_via=True)
@@ -265,7 +269,7 @@ class Job:
             if net:
                 by[net].append((layers, g))
         for net, (layer, g) in self.planes.items():
-            by[net].append(((layer,), g.buffer(self.rules['clearance'] + 0.5)))   # the fill as it is now still has holes where the new vias are
+            by[net].append(((layer,), g))
         out = {}
         for net, items in by.items():
             root = list(range(len(items)))
