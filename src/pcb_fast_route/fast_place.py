@@ -27,6 +27,11 @@ import numpy as np
 from shapely.geometry import LineString, Point, Polygon, box as sbox
 from shapely.ops import unary_union
 
+try:
+    from . import cap_owner
+except ImportError:                                         # run as a script
+    import cap_owner
+
 
 GRID = 0.25  # placement snap grid (mm)
 
@@ -191,28 +196,26 @@ class PlacementProblem:
                 tx, ty, trot, _, tfp = self.base_placed[tr]
                 q = next(q for q in tfp.pads if q[0] == tp)
                 self.decap_targets[ref] = (tr, tx + q[1], ty + q[2], 3.8)
-        # Also match C_* decaps on true POWER_NETS to their nearest locked IC supply pin (within 15 mm)
-        for ref in self.movable:
-            if ref in self.decap_targets or not ref.startswith('C_'):
+        # Every other capacitor goes to the chip it belongs to (cap_owner.py; a design module states them in CAP_OWNERS).
+        # Never to the nearest chip on its rail: on a wrong start that keeps the capacitor where it is wrong.
+        stated = {r: f'{t}.{p}' for r, (t, p) in self.PIN_TARGETS.items() if r.startswith('C_')}
+        stated.update(getattr(P, 'CAP_OWNERS', {}))
+        grounds = {n for n in self.NETS if cap_owner.GROUND.search(n)}          # PLANES may hold a supply too
+        self.cap_owners, self.cap_unknown = cap_owner.owners(self.NETS, grounds, stated)
+        for ref, own in self.cap_owners.items():
+            if ref in self.decap_targets or ref not in self.movable or own.chip not in self.locked:
                 continue
-            ns = self.part_nets[ref]
-            if not (ns & self.PLANES):
-                continue
-            other_ns = [n for n in ns if n not in self.PLANES]
-            if len(other_ns) != 1 or other_ns[0] not in self.POWER_NETS:
-                continue
-            rail = other_ns[0]
-            ic_pts = []
-            for r2, p2 in self.NETS[rail]:
-                if r2 in self.locked and r2.startswith('U_'):
-                    x2, y2, _, _, fp2 = self.base_placed[r2]
-                    q2 = next(q for q in fp2.pads if q[0] == p2)
-                    ic_pts.append((r2, x2 + q2[1], y2 + q2[2]))
-            if ic_pts:
+            pts = []
+            cx, cy, crot, _, cfp = self.base_placed[own.chip]
+            for _, pin in cap_owner.spots(self.NETS, ref, own, grounds):
+                q = next(q for q in cfp.pads if q[0] == pin)
+                pts.append((cx + q[1], cy + q[2]))
+            if pts:
                 bx, by = self.base_placed[ref][0], self.base_placed[ref][1]
-                best = min(ic_pts, key=lambda t: (t[1] - bx) ** 2 + (t[2] - by) ** 2)
-                if math.hypot(best[1] - bx, best[2] - by) <= 15.0:
-                    self.decap_targets[ref] = (best[0], best[1], best[2], 4.5)
+                x, y = min(pts, key=lambda t: (t[0] - bx) ** 2 + (t[1] - by) ** 2)      # one of the owner's own pins
+                self.decap_targets[ref] = (own.chip, x, y, 4.5)
+        if self.cap_unknown:
+            print('capacitors whose chip is unknown (state them in CAP_OWNERS):', ', '.join(self.cap_unknown))
 
         # Precompute static occupancy grids (with locked parts stamped) for fast O(1) legality checks
         self.static_occ = {}

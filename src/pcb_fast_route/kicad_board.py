@@ -92,6 +92,7 @@ class Board:
         self._ids = {k[1]: k[2] for k in kids(t, 'net') if len(k) > 2}
         self._read_stackup(kid(t, 'setup'))
         self.pads, self.parts = [], collections.defaultdict(list)
+        self.owner = {}                                         # capacitor -> chip or chip.pin, from the field "Owner"
         for f in kids(t, 'footprint') + kids(t, 'module'):
             self._read_footprint(f)
         self.tracks = []
@@ -149,6 +150,8 @@ class Board:
         for p in kids(f, 'fp_text'):
             props.setdefault({'reference': 'Reference', 'value': 'Value'}.get(p[1], p[1]), p[2])
         ref, value = props.get('Reference', '?'), props.get('Value', '')
+        if props.get('Owner', '').strip():
+            self.owner[ref] = props['Owner'].strip()
         for d in kids(f, 'pad'):
             u, v, *a = map(float, kid(d, 'at')[1:4])
             a = math.radians(a[0]) if a else 0.0                # a pad's angle is kept in the board's frame
