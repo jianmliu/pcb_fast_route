@@ -11,7 +11,8 @@ import math
 import random
 import time
 
-from shapely.geometry import Point, Polygon
+from shapely.geometry import LineString, Point, Polygon
+from shapely.ops import unary_union
 from shapely.prepared import prep
 
 from . import fast_route as fr
@@ -28,11 +29,12 @@ class Item:
 
 
 class Negotiator:
-    def __init__(self, router, seed=1, via_cost=300, reach=3.0, log=print):
+    def __init__(self, router, seed=1, via_cost=300, reach=3.0, log=print, plane_layer=None):
         if fr.NL <= PLANE:
             raise ValueError('set fast_route.NL to 4 before the FastRouter is made')
         self.r, self.via_cost, self.reach, self.log, self.rnd = router, via_cost, reach, log, random.Random(seed)
-        self.items = []
+        self.exchange_min = 4                           # minutes for the exchange at the end
+        self.items, self.plane_layer = [], plane_layer or {}      # {plane net: routed layer its plane is on, or None}
         everything = (0, 0, fr.W - 1, fr.H - 1)
         router.lib.router_stamp_stat_box(router.r, PLANE, *everything, fr.WALL, 0)
         for nid, name in enumerate(router.net_names):
@@ -132,7 +134,7 @@ class Negotiator:
         """-> items that still clash or found no way; fewest seen is what stays"""
         t0 = time.time()
         order = sorted(self.items, key=lambda i: (i.goals is not None, sum(map(len, i.comps))))
-        self.walled = [i for i in order if not self.lay(i, price)]
+        self.walled = [i for i in order if not i.whole and not self.lay(i, price)]
         for i in self.walled:
             self.log(f'  no way even alone: {i.name} at {fr.mm(i.comps[0][0][1])}, {fr.mm(i.comps[0][0][2])}')
         self.items = [i for i in self.items if i not in self.walled]
@@ -176,7 +178,9 @@ class Negotiator:
             self.rip(off[-1])
         left = [i for i in off if not self.lay(i, 1000, strict=1)]
         self.log('  before the exchange: ' + ', '.join(f'{i.name}@{fr.mm(i.comps[0][0][1]):.0f},{fr.mm(i.comps[0][0][2]):.0f}' for i in left))
-        self.left = left = self.exchange(left, t0)
+        self.left = left = self.exchange(left, t0, laps=60, minutes=self.exchange_min)
+        self.islands(t0)
+        left = self.left
         self.log(f'{len(off)} taken off, {len(left)} of them found no free way ({time.time() - t0:.0f} s)')
         for i in self.items:
             self.r.routed_tracks[i.nid] += i.tracks
@@ -214,6 +218,45 @@ class Negotiator:
                         self._with(o, lambda: self.r._stamp_net(o.nid, +1))
             self.log(f'  exchange {lap + 1}: {len(left)} left ({time.time() - t0:.0f} s)')
         return left
+
+    def _fill(self, name, layer, gap=0.13, thin=0.15):
+        """what is left of the plane `name` round the vias and the tracks on its layer: its pieces, largest first"""
+        outer, holes = fr.PLANE_SHAPES.get(name) or (fr.D.BOARD_OUTLINE, [])
+        cut, rv = [], fr.VIA_D / 2 + gap
+        for n, x, y in fr.PREWIRE['vias']:
+            if n != name:
+                cut.append(Point(x, y).buffer(rv))
+        cut += [Point(p.x, p.y).buffer(max(p.w, p.h) / 2 + gap) for p in self.r.pads if p.drill > 0 and p.net != name]
+        for i in self.items:
+            if i.name != name:
+                cut += [Point(q).buffer(rv) for q in i.vias]
+                cut += [LineString(q).buffer(w / 2 + gap) for L, q, w in i.tracks if L == layer and len(q) > 1]
+        cut += [LineString(t[2]).buffer(t[3] / 2 + gap if len(t) > 3 else 0.2) for t in fr.PREWIRE['tracks'] if t[1] == layer and t[0] != name]
+        left = Polygon(outer, holes).buffer(-0.3, join_style=2).difference(unary_union(cut)).buffer(-thin / 2).buffer(thin / 2)
+        return sorted(getattr(left, 'geoms', [left]), key=lambda g: -g.area)
+
+    def islands(self, t0, laps=8):
+        """Vias that end on a piece of the plane which vias and tracks have cut off join nothing: send them to the main piece."""
+        self.cut_off = []
+        for lap in range(laps if self.plane_layer else 0):
+            cut = []
+            for name, layer in self.plane_layer.items():
+                main = self._fill(name, layer)[0]
+                on, inner = prep(main.buffer(0.02)), prep(main.buffer(-0.05))
+                for i in self.items:
+                    if i.name == name and i.goals is not None and i.whole and not any(on.contains(Point(q)) for q in i.vias):
+                        _, cx, cy = i.comps[0][0]
+                        n = int(2 * self.reach / fr.GRID)
+                        i.goals = [(PLANE, x, y) for x in range(cx - n, cx + n + 1) for y in range(cy - n, cy + n + 1)
+                                   if 0 <= x < fr.W and 0 <= y < fr.H and inner.contains(Point(fr.mm(x), fr.mm(y)))]
+                        cut.append(i)
+            self.log(f'  plane pads on pieces cut off: {len(cut)} ' + ', '.join(f'{fr.mm(i.comps[0][0][1]):.0f},{fr.mm(i.comps[0][0][2]):.0f}' for i in cut) + f' ({time.time() - t0:.0f} s)')
+            self.cut_off = cut
+            if not cut:
+                break
+            for i in cut:
+                self.rip(i)
+            self.left = self.exchange(self.left + [i for i in cut if not i.goals or not self.lay(i, 1000, strict=1)], t0, laps=30, minutes=self.exchange_min / 2)
 
     @staticmethod
     def _near(a, b, d=0.6):

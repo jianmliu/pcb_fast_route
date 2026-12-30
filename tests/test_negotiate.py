@@ -36,3 +36,16 @@ def test_crossing_nets_and_a_plane_pad(board):
     assert all(len(r._net_components(board.NID[k])) == 1 for k in 'XY')
     assert len(r.routed_vias[board.NID['GND']]) == 1
     assert not any(L == 2 for t in r.routed_tracks.values() for L, _, _ in t)
+
+
+def test_via_on_a_cut_off_piece_of_the_plane_moves_to_the_main_piece(board):
+    r = fr.FastRouter(board)
+    n = Negotiator(r, log=lambda s: None, plane_layer={'GND': 2})
+    assert n.run(laps=20) == [] and n.cut_off == []
+    tap, other = next(i for i in n.items if i.name == 'GND'), next(i for i in n.items if i.name == 'X')
+    x, y = tap.vias[0]
+    ring = [(x - .6, y - .6), (x + .6, y - .6), (x + .6, y + .6), (x - .6, y + .6), (x - .6, y - .6)]
+    other.tracks.append((2, ring, .1))                          # a track in the plane's layer round that via
+    n.islands(0)
+    assert n.cut_off == [] and tap.whole
+    assert max(abs(tap.vias[0][0] - x), abs(tap.vias[0][1] - y)) > .6
