@@ -13,6 +13,7 @@
  *   dyn_vcnt[HW]   : count of dynamic routed tracks/vias blocking a via center here
  *   dyn_vown[HW]   : owner net_id+1 when dyn_vcnt==1
  *   hist[L*HW]     : PathFinder negotiated-congestion history penalty
+ *   beside[L*HW]   : 1 = right beside a routed line of the same bundle; every other cell costs away_cost more
  */
 #include <stdint.h>
 #include <stdlib.h>
@@ -51,6 +52,11 @@ typedef struct {
     int heap_len;
     int32_t *heap_f;
     int32_t *heap_idx;
+    uint8_t *beside;
+    uint16_t *hist0;        /* hist as it was at router_keep_hist */
+    int wx0, wy0, wx1, wy1; /* the search stays inside this window */
+    int inside_cost;        /* a step inside foreign copper in a rip probe */
+    int away_cost;          /* 0 = no bundle is being routed */
     int layer_step_cost[8];
     int layer_via_cost[8];
 } Router;
@@ -62,6 +68,8 @@ Router *router_create(int W, int H, int nL) {
     r->HW = W * H;
     r->N = nL * r->HW;
     r->layer_step_cost[2] = 1;
+    r->inside_cost = 15;
+    r->wx1 = W - 1; r->wy1 = H - 1;
     r->stat_trk  = (uint16_t *)calloc((size_t)r->N, sizeof(uint16_t));
     r->dyn_cnt   = (uint16_t *)calloc((size_t)r->N, sizeof(uint16_t));
     r->dyn_sum   = (uint32_t *)calloc((size_t)r->N, sizeof(uint32_t));
@@ -73,6 +81,7 @@ Router *router_create(int W, int H, int nL) {
     r->via_hole_cnt = (uint16_t *)calloc((size_t)r->HW, sizeof(uint16_t));
     r->via_exact    = (uint16_t *)calloc((size_t)r->HW, sizeof(uint16_t));
     r->hist      = (uint16_t *)calloc((size_t)r->N, sizeof(uint16_t));
+    r->beside    = (uint8_t  *)calloc((size_t)r->N, sizeof(uint8_t));
     r->vis_epoch = (uint32_t *)calloc((size_t)r->N, sizeof(uint32_t));
     r->g_score   = (int32_t  *)malloc((size_t)r->N * sizeof(int32_t));
     r->parent    = (int32_t  *)malloc((size_t)r->N * sizeof(int32_t));
@@ -92,7 +101,7 @@ void router_free(Router *r) {
     free(r->stat_trk); free(r->dyn_cnt); free(r->dyn_sum); free(r->dyn_sq);
     free(r->stat_via); free(r->dyn_vcnt); free(r->dyn_vsum); free(r->dyn_vsq);
     free(r->via_hole_cnt); free(r->via_exact);
-    free(r->hist); free(r->vis_epoch); free(r->g_score);
+    free(r->hist); free(r->beside); free(r->hist0); free(r->vis_epoch); free(r->g_score);
     free(r->parent); free(r->closed); free(r->dir_in);
     free(r->is_target); free(r->tgt_epoch);
     free(r->heap_f); free(r->heap_idx);
@@ -263,6 +272,56 @@ void router_set_layer_cost(Router *r, int layer, int step_extra, int via_extra) 
     if (layer >= 0 && layer < 8) {
         r->layer_step_cost[layer] = step_extra;
         r->layer_via_cost[layer] = via_extra;
+    }
+}
+
+/* Bundles: mark the lane beside a routed line; away = extra cost of a step anywhere else (0 switches it off and clears). */
+void router_bundle(Router *r, int away) {
+    if (away == 0) memset(r->beside, 0, (size_t)r->N);
+    r->away_cost = away;
+}
+
+/* keep = 1: remember the costs as they are now; 0: back to them, without what negotiation has added */
+void router_keep_hist(Router *r, int keep) {
+    if (keep && !r->hist0) r->hist0 = (uint16_t *)malloc((size_t)r->N * sizeof(uint16_t));
+    if (!r->hist0) return;
+    if (keep) memcpy(r->hist0, r->hist, (size_t)r->N * sizeof(uint16_t));
+    else memcpy(r->hist, r->hist0, (size_t)r->N * sizeof(uint16_t));
+}
+
+void router_window(Router *r, int x0, int y0, int x1, int y1) {
+    r->wx0 = x0 > 0 ? x0 : 0; r->wx1 = x1 < r->W ? x1 : r->W - 1;
+    r->wy0 = y0 > 0 ? y0 : 0; r->wy1 = y1 < r->H ? y1 : r->H - 1;
+}
+
+void router_inside_cost(Router *r, int cost) { r->inside_cost = cost; }
+
+void router_beside_seg(Router *r, int layer, int x0, int y0, int x1, int y1, int rad) {
+    int bx0 = (x0 < x1 ? x0 : x1) - rad, bx1 = (x0 > x1 ? x0 : x1) + rad;
+    int by0 = (y0 < y1 ? y0 : y1) - rad, by1 = (y0 > y1 ? y0 : y1) + rad;
+    if (bx0 < 0) bx0 = 0; if (by0 < 0) by0 = 0;
+    if (bx1 >= r->W) bx1 = r->W - 1; if (by1 >= r->H) by1 = r->H - 1;
+    double dx = (double)(x1 - x0), dy = (double)(y1 - y0), len2 = dx * dx + dy * dy;
+    double r2 = (double)(rad * rad) + 0.01;
+    for (int y = by0; y <= by1; y++) {
+        for (int x = bx0; x <= bx1; x++) {
+            double px = (double)(x - x0), py = (double)(y - y0);
+            double t = len2 > 0.0 ? (px * dx + py * dy) / len2 : 0.0;
+            if (t < 0.0) t = 0.0; else if (t > 1.0) t = 1.0;
+            double ex = px - t * dx, ey = py - t * dy;
+            if (ex * ex + ey * ey <= r2) r->beside[layer * r->HW + y * r->W + x] = 1;
+        }
+    }
+}
+
+/* Extra cost of cells x0..x1 of one row, on top of what is there. */
+void router_cost_run(Router *r, int layer, int y, int x0, int x1, int amount) {
+    if (y < 0 || y >= r->H) return;
+    if (x0 < 0) x0 = 0;
+    if (x1 >= r->W) x1 = r->W - 1;
+    for (int x = x0; x <= x1; x++) {
+        uint32_t v = (uint32_t)r->hist[layer * r->HW + y * r->W + x] + (uint32_t)amount;
+        r->hist[layer * r->HW + y * r->W + x] = v > 60000u ? 60000u : (uint16_t)v;
     }
 }
 
@@ -470,7 +529,7 @@ int router_astar(Router *r, uint16_t net_val,
         /* 8 planar neighbors */
         for (int d = 0; d < 8; d++) {
             int nx = x + DX[d], ny = y + DY[d];
-            if (nx < 0 || nx >= r->W || ny < 0 || ny >= r->H) continue;
+            if (nx < r->wx0 || nx > r->wx1 || ny < r->wy0 || ny > r->wy1) continue;
             int nidx = L * r->HW + ny * r->W + nx;
             if (r->vis_epoch[nidx] == ep && r->closed[nidx]) continue;
 
@@ -500,10 +559,11 @@ int router_astar(Router *r, uint16_t net_val,
                     if (strict) continue;
                     /* Entry-edge mincut cost: pay full rip_cost once upon entering a foreign track halo,
                      * and a small per-cell cost (15) while inside, so A* finds true minimum-blocker cuts! */
-                    extra_cost += cur_foreign ? 15 : rip_cost;
+                    extra_cost += cur_foreign ? r->inside_cost : rip_cost;
                 }
                 extra_cost += r->hist[nidx];
             }
+            if (r->away_cost && (!r->beside[nidx] || has_foreign(r->dyn_cnt, r->dyn_sum, r->dyn_sq, nidx, net_val))) extra_cost += r->away_cost;
 
             int step = DC[d] + (L < 8 ? r->layer_step_cost[L] : LCOST[L]) + extra_cost;
             /* Gentle Manhattan HV bias: F.Cu (L0) prefers Y (vertical), In1.Cu (L2) prefers X (horizontal) */

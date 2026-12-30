@@ -15,7 +15,7 @@ _TOKEN = re.compile(r'\(|\)|"(?:[^"\\]|\\.)*"|[^\s()"]+')
 
 Pad = collections.namedtuple('Pad', 'ref num net x y layers shape drill value plated')
 Track = collections.namedtuple('Track', 'net layer width line span')
-Via = collections.namedtuple('Via', 'net x y size drill layers')
+Via = collections.namedtuple('Via', 'net x y size drill layers span', defaults=(None,))
 
 
 class Node(list):
@@ -105,7 +105,7 @@ class Board:
             lays = kid(v, 'layers')[1:]
             i, j = sorted(self.layers.index(q) for q in lays) if len(lays) == 2 else (0, len(self.layers) - 1)
             self.vias.append(Via(self._net(v), x, y, nums(kid(v, 'size'), 1)[0], nums(kid(v, 'drill'), 1)[0],
-                                 tuple(self.layers[i:j + 1])))
+                                 tuple(self.layers[i:j + 1]), (v.start, v.end)))
         self.fills, self.keepouts = collections.defaultdict(list), []
         for z in kids(t, 'zone'):
             self._read_zone(z)
@@ -269,7 +269,7 @@ class Board:
         return f'(net {ids[net]})' if net in ids else '(net "%s")' % net.replace('\\', '\\\\').replace('"', '\\"')
 
     def save(self, path, tracks=(), vias=(), remove=()):
-        """Write a copy: tracks [(net, layer, width, [points])], vias [(net, x, y, size, drill)], remove [Track].
+        """Write a copy: tracks [(net, layer, width, [points])], vias [(net, x, y, size, drill)], remove [Track or Via].
         Zone fills are not redone: let KiCad refill them (B, or kicad-cli pcb drc --refill-zones --save-board)."""
         text = self.text
         for a, b in sorted((t.span for t in remove), reverse=True):

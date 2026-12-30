@@ -38,6 +38,7 @@ Drive dense 4-layer KiCad boards (`JLC04161H-3313` / `JLC04121H-3313`) not only 
    - Run QFN surface fanout + minimal fine-pitch connector plane pre-taps (`PRE_TAP_REFS`), then main A\* + mincut rip-up + Bully-Rip + 2-level straggler tree + Auto-Promote, followed by `route_plane_taps()` (`AGND` before `GND`, filtered by `plane_poly.buffer(-0.35)`).
    - **Pass 2a — `optimize_in1_layer()`**: lift signal traces off `In1.Cu` onto `F.Cu`/`B.Cu` under `step_penalty=20, via_penalty=120` (cuts `In1.Cu` usage from ~27% to `< 1–7%` with 0 regressions).
    - **Pass 2b — `optimize_detours()`** (`D.OPTIMIZE_DETOURS = True`): compare each net's `routed_mm + 2.5 * vias` against its octile MST lower bound and strictly re-route frozen detours without increasing `In1.Cu` usage.
+   - **Bundles, `python -m pcb_fast_route.bundle`**: routes slow lines that go the same way side by side. Best once the supplies, fast lines and analog lines lie and before the board is full; on a full board it still helps, for some more vias. Read the output of `bundle groups` first and `--skip` what must stay alone (audio, feedback, switching nodes, supplies with signal-like names). Then refill the zones and repeat Phase 3.
 
 ### Phase 3: Post-Route Engineering, SI & Track-Widening Gate (`pdn_check.py`, `eng_check.py`)
 1. **Opportunistic DFM & Supply Track Widening (`apply_track_widening_to_pcb`)**:
