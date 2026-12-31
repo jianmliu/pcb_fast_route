@@ -171,6 +171,11 @@ class Board:
                 prim = kid(d, 'primitives')
                 extra = [Polygon([place(*nums(q)) for q in kids(kid(g, 'pts'), 'xy')]).buffer(0)
                          for g in (kids(prim, 'gr_poly') if prim else ())]
+                for g in kids(prim, 'gr_circle') if prim else ():                       # the ring of a microphone's ground
+                    (cx, cy), (ex, ey) = nums(kid(g, 'center')), nums(kid(g, 'end'))
+                    r, half = math.hypot(ex - cx, ey - cy), float((kid(g, 'width') or [0, 0])[1]) / 2
+                    disc, solid = Point(place(ox + cx, oy + cy)), (kid(g, 'fill') or [0, 'no'])[1] in ('yes', 'solid')
+                    extra.append(disc.buffer(r + half) if solid or r <= half else disc.buffer(r + half).difference(disc.buffer(r - half)))
                 shape = unary_union([shape] + extra)
             names = kid(d, 'layers')[1:]
             lays = tuple(l for l in self.layers if l in names or '*.Cu' in names or ('F&B.Cu' in names and l in ('F.Cu', 'B.Cu')))

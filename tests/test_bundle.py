@@ -2,6 +2,8 @@
 import itertools
 import math
 
+from shapely.geometry import Point
+
 from pcb_fast_route import bundle as B
 from pcb_fast_route.kicad_board import Board
 from pcb_fast_route.si_pi import Check
@@ -126,3 +128,16 @@ def test_lines_with_blind_vias_are_left_alone(tmp_path):
     b, was = Board(out), Board(f)
     assert sum(len(v.layers) == 2 for v in b.vias) == 1
     assert [t.line.wkt for t in b.of('BUS0')[0]] == [t.line.wkt for t in was.of('BUS0')[0]]
+
+
+def test_ring_of_a_custom_pad_is_copper(tmp_path):
+    """a microphone's ground ring: a gr_circle in a custom pad.  It used to be missing, and tracks were laid through it."""
+    f = tmp_path / 'ring.kicad_pcb'
+    f.write_text('''(kicad_pcb (version 20241229) (generator "t") (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) (net 0 "") (net 1 "GND")
+ (footprint "mic" (layer "F.Cu") (at 10 10) (property "Reference" "MK1")
+  (pad "3" smd custom (at 0.8 0) (size 0.2 0.2) (layers "F.Cu") (net 1 "GND")
+   (options (clearance outline) (anchor circle))
+   (primitives (gr_circle (center -0.8 0) (end 0 0) (width 0.3) (fill no))))))
+''')
+    pad, = Board(str(f)).pads
+    assert pad.shape.contains(Point(9.2, 10)) and not pad.shape.intersects(Point(10, 10).buffer(0.6))
