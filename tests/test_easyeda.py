@@ -241,3 +241,56 @@ def test_a_gap_beside_a_plane_is_not_a_connection(tmp_path):
     assert job.pieces()['GND'] == 2
     job.run()
     assert job.new_tracks and job.pieces()['GND'] == 1 and not job.open
+
+
+def test_the_whole_order_on_an_easyeda_board(tmp_path, capsys):
+    from pcb_fast_route import flow
+    f, out = board(tmp_path), tmp_path / 'out.epcb2'
+    (tmp_path / 'c.json').write_text('{"supplies": []}')
+    code = flow.main(['run', str(f), str(tmp_path / 'c.json'), '-o', str(out)])
+    said = capsys.readouterr().out
+    assert code == 0, said
+    assert 'passed: owner, supply, fast, quiet, slow, final' in said
+    assert out.read_text()[:len(f.read_text())] == f.read_text()                # only added to
+    assert list(Check(out).open()) == list(Check(out).short()) == []
+    assert flow.main(['check', str(out), str(tmp_path / 'c.json')]) == 0
+
+
+def test_points_of_a_polygon_pad_count_from_the_footprint(tmp_path):
+    f = board(tmp_path)
+    text = f.read_text()
+    poly = {'padType': 'POLYGON', 'path': [-55, 20, 'L', -25, 20, -25, 40, -55, 40, -55, 20]}       # the same 30 x 20 as pad 1 at -40, 30
+    assert json.dumps(rect(30, 20)) in text
+    before = {(p.ref, p.num): p.shape for p in Board(f).pads}
+    f.write_text(text.replace(json.dumps(rect(30, 20)), json.dumps(poly), 1))
+    for p in Board(f).pads:
+        assert p.shape.symmetric_difference(before[p.ref, p.num]).area < 1e-3
+
+
+def test_an_outline_in_two_pieces_is_one_ring(tmp_path):
+    f = board(tmp_path)
+    lines = [l for l in f.read_text().split('|\n') if '"edge"' not in l]
+    for i, path in enumerate(([0, 0, 'L', 2000, 0, 2000, 1200], [2000.1, 1200, 'L', 0, 1200, 0, 0.1])):
+        lines.append(json.dumps({'type': 'POLY', 'ticket': 900 + i, 'id': f'e{i}'}) + '||'
+                     + json.dumps({'layerId': 11, 'polyType': 'BOARD_OUTLINE', 'path': path, 'width': 10, 'netName': ''}))
+    f.write_text('|\n'.join(lines))
+    from shapely.ops import polygonize
+    rings = list(polygonize(Board(f).edges))
+    assert len(rings) == 1 and rings[0].area == pytest.approx(2000 * 1200 * MIL ** 2, rel=1e-3)
+
+
+def test_the_core_of_an_older_easyeda_board(tmp_path, capsys):
+    from pcb_fast_route import flow
+    f, old, out = board(tmp_path), tmp_path / 'old.epcb2', tmp_path / 'out.epcb2'
+    (tmp_path / 'c.json').write_text('{"supplies": []}')
+    assert flow.main(['run', str(f), str(tmp_path / 'c.json'), '-o', str(old)]) == 0
+    (tmp_path / 'c.json').write_text('{"supplies": [], "core": {"board": "old.epcb2", "parts": ["U1", "U2"]}}')
+    assert flow.main(['run', str(f), str(tmp_path / 'c.json'), '-o', str(out)]) == 0
+    said = capsys.readouterr().out
+    assert '2 parts of old.epcb2 stay together' in said and 'passed: core, owner' in said
+    a, z = ({(round(t.line.length, 2), t.layer) for t in Board(p).of('B')[0]} for p in (old, out))
+    assert a == z                                                               # the net between the two, as it was
+    (tmp_path / 'two').mkdir()
+    moved = board(tmp_path / 'two', parts=[(r, k, x + 50 * (r == 'U2'), *more) for r, k, x, *more in PARTS])
+    assert flow.main(['run', str(moved), str(tmp_path / 'c.json'), '-o', str(tmp_path / 'no.epcb2')]) == 1
+    assert 'the core wants' in capsys.readouterr().out                          # parts cannot be moved from here

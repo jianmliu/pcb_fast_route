@@ -10,7 +10,10 @@ Limits are defaults in `si_pi.LIMITS`. Those marked *own* are working values wit
 | --- | --- | --- | --- |
 | Measure the resistance of every supply from source to load. A 62 mm way of 0.2 mm track is about 190 mΩ: 1 A loses 0.19 V on it. | `supply` | 50 mΩ, or 50 mV at the given amps (*own*) | `si_pi_fix --only supply` lays a wide second way (190 to about 30 mΩ on that example) |
 | Tracks and vias must carry the current. | `ampacity` | 20 K rise, IPC-2221 | same |
-| The input capacitor stands at the pin. A capacitor in the schematic can end up 40 mm away. | `cap_far` | 4 mm (*own*; follow the datasheet where it gives a distance) | new place: feed `Check.pin_targets` to `fast_place.py` |
+| The input capacitor stands at the pin. A capacitor in the schematic can end up 40 mm away. | `cap_far` | 4 mm (*own*; follow the datasheet where it gives a distance) | new place, by its owner (`cap_owner.py`) |
+| A capacitor stands at the chip it belongs to, not at another one on the same rail. | `cap_owner` | 5 mm (*own*) | state the owners, then `fast_place.py` |
+| Every other small part stands at its owner too: divider at the feedback pin, inductor at the switch node, ESD part at its connector, series resistor at the driving end, light driver at its lights, switch on the way from host to connector. | `owner` | 5 to 20 mm by role, `owner.LIMITS` (*own*) | state the owners, then move the parts |
+| A converter's switch node carries the full current, whatever its name. | `switch_node` | 20 mΩ from inductor to chip (*own*) | wider, shorter |
 | A capacitor returns to the ground its chip uses (`AGND` or `GND`). | `cap_ground` | same net | re-net or move |
 | A capacitor's or protection part's ground pad has a ground via beside it. | `cap_via`, `esd` | 2.0 / 1.5 mm (*own*) | `--only ground` |
 | An exposed pad has vias to the plane. | `thermal` | 2 vias (*own*) | `--only thermal` |
@@ -27,6 +30,7 @@ Limits are defaults in `si_pi.LIMITS`. Those marked *own* are working values wit
 | No foreign track in the plane under a fast line, also not a slow one: a backlight track under a USB pair removes the pair's return path. | `ref_void` | 1 mm | move the track |
 | Where the plane under a line changes net, a capacitor or via joins the two planes. | `plane_change` | 2.5 mm (*own*) | add the capacitor |
 | A layer change of a fast line has a ground via beside it. | `return_via` | 2.5 mm (*own*) | `--only return` |
+| A pair goes no longer way than it must. One that is joined, equal and side by side can still have been sent round the board. | `pair_length`, `detour` for single fast lines | 100 mm, or 1.5 x the straight way + more than 15 mm (*own*; `pair_max_mm` per pair) | placement, then re-route |
 | P and N equally long, measured from part to part including the ESD chip between them. | `pair_skew` | 0.5 mm (*own*; use the interface's figure) | `--only length` |
 | P and N side by side all the way. | `pair_apart` | 5 mm (*own*) | re-route |
 | Lines of a bus within the interface's spread, with the same number of vias. | `bus_spread`, `bus_vias` | per bus | `--only length` |

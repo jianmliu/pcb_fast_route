@@ -92,6 +92,8 @@ class Board:
         self._ids = {k[1]: k[2] for k in kids(t, 'net') if len(k) > 2}
         self._read_stackup(kid(t, 'setup'))
         self.pads, self.parts = [], collections.defaultdict(list)
+        self.owner = {}                                         # small part -> owner or owner.pin, from the field "Owner"
+        self.pin_type = {}                                      # (part, pad) -> (type, name) of the schematic's pin, where the file has it
         for f in kids(t, 'footprint') + kids(t, 'module'):
             self._read_footprint(f)
         self.tracks = []
@@ -149,6 +151,8 @@ class Board:
         for p in kids(f, 'fp_text'):
             props.setdefault({'reference': 'Reference', 'value': 'Value'}.get(p[1], p[1]), p[2])
         ref, value = props.get('Reference', '?'), props.get('Value', '')
+        if props.get('Owner', '').strip():
+            self.owner[ref] = props['Owner'].strip()
         for d in kids(f, 'pad'):
             u, v, *a = map(float, kid(d, 'at')[1:4])
             a = math.radians(a[0]) if a else 0.0                # a pad's angle is kept in the board's frame
@@ -160,7 +164,8 @@ class Board:
             kind = d[3]
             off = kid(kid(d, 'drill') or Node(), 'offset')
             ox, oy = nums(off) if off else (0.0, 0.0)
-            if kind == 'circle':
+            anchor = kid(kid(d, 'options') or Node(), 'anchor')
+            if kind == 'circle' or kind == 'custom' and anchor and anchor[1] == 'circle':
                 shape = Point(place(ox, oy)).buffer(w / 2)
             elif kind == 'oval':
                 k, m = max(w - h, 0) / 2, max(h - w, 0) / 2
@@ -176,7 +181,25 @@ class Board:
                     r, half = math.hypot(ex - cx, ey - cy), float((kid(g, 'width') or [0, 0])[1]) / 2
                     disc, solid = Point(place(ox + cx, oy + cy)), (kid(g, 'fill') or [0, 'no'])[1] in ('yes', 'solid')
                     extra.append(disc.buffer(r + half) if solid or r <= half else disc.buffer(r + half).difference(disc.buffer(r - half)))
+                for g in (k for k in prim or () if type(k) is Node and k[0] in ('gr_line', 'gr_arc', 'gr_rect', 'gr_curve')):    # key contacts
+                    half = float((kid(g, 'width') or [0, 0])[1]) / 2
+                    if g[0] == 'gr_curve':
+                        q = [nums(k) for k in kids(kid(g, 'pts'), 'xy')]
+                        line = [[sum(c * v[i] for c, v in zip(((1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t ** 3), q)) for i in (0, 1)]
+                                for t in (k / 16 for k in range(17))]
+                    else:
+                        a0, b0 = (tuple(nums(kid(g, k))) for k in ('start', 'end'))
+                        line = (_arc(a0, tuple(nums(kid(g, 'mid'))), b0) if g[0] == 'gr_arc' else
+                                [a0, (b0[0], a0[1]), b0, (a0[0], b0[1]), a0] if g[0] == 'gr_rect' else [a0, b0])
+                    line = [place(ox + u, oy + v) for u, v in line]
+                    if g[0] == 'gr_rect' and (kid(g, 'fill') or [0, 'no'])[1] in ('yes', 'solid'):
+                        extra.append(Polygon(line).buffer(half))
+                    elif half:
+                        extra.append(LineString(line).buffer(half))
                 shape = unary_union([shape] + extra)
+            of_pin = [(kid(d, k) or ('', ''))[1] for k in ('pintype', 'pinfunction')]
+            if any(of_pin):
+                self.pin_type[ref, d[1]] = of_pin[0].split('+')[0], of_pin[1]
             names = kid(d, 'layers')[1:]
             lays = tuple(l for l in self.layers if l in names or '*.Cu' in names or ('F&B.Cu' in names and l in ('F.Cu', 'B.Cu')))
             dr = [v for v in (kid(d, 'drill') or ())[1:] if type(v) is str and v != 'oval']

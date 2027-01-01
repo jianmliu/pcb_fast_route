@@ -9,6 +9,7 @@ What each check means and where its limit comes from: skills/pcb-autoroute/refer
 import argparse
 import collections
 import fnmatch
+import functools
 import json
 import math
 import re
@@ -16,8 +17,9 @@ import statistics
 import sys
 
 from shapely import STRtree
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, MultiPoint, Point
 
+from . import cap_owner, core, owner
 from .kicad_board import Board
 from .pdn import NetSheet, Open, ampacity, via_ampacity
 
@@ -27,6 +29,9 @@ LIMITS = {
     # signals
     'pair_skew_mm': 0.5,            # routed length, P against N
     'pair_apart_mm': 5.0,           # length on which P and N run apart
+    'pair_max_mm': 100.0,           # routed length of a pair; the interface's own limit wins: "pair_max_mm": {"USB_DP": 50} in the config
+    'pair_detour': 1.5,             # and against the straight way from end to end ...
+    'pair_detour_mm': 15.0,         # ... when it costs more than this
     'bus_spread_mm': 1.6,           # longest against shortest line of a group
     'void_mm': 1.0,                 # length of a fast line without copper on the next layer
     'return_via_mm': 2.5,           # from a fast line's layer change to a ground via or capacitor
@@ -36,23 +41,29 @@ LIMITS = {
     'detour': 2.0,                  # routed length against the straight way ...
     'detour_mm': 25.0,              # ... when it costs more than this
     'plane_cut_mm': 5.0,            # track of one net on a layer that is meant to be a solid plane
+    'core_longer': 1.1,             # a fast line against the same one on the board the core came from (core.py) ...
+    'core_longer_mm': 2.0,          # ... when it is longer by more than this; more layer changes are never let through
     # supplies
     'max_mohm': 50.0,
     'max_drop_mv': 50.0,            # used instead when the supply's amps are given
     'rise_k': 20.0,                 # track and via heating at those amps, IPC-2221
+    'switch_mohm': 20.0,            # a converter's switch node from the inductor to the chip: full current, whatever its name
     'cap_mm': 4.0,                  # chip supply pin to its capacitor, pad edge to pad edge
+    'cap_owner_mm': 5.0,            # capacitor to the chip it belongs to (cap_owner.py), pad edge to pad edge
+    **{f'owner_{k}_mm': v for k, v in owner.LIMITS.items()},        # the other small parts to theirs (owner.py), by role
     'cap_ground_mm': 2.0,           # capacitor's ground pad to a ground via
     'thermal_vias': 2,
     'thermal_mm': 0.0,              # how far outside the exposed pad they may stand
     'esd_ground_mm': 1.5,
 }
-GROUND = re.compile(r'(^|[/_])(A|D|P|E|C)?(GND|VSS)(A|D|P)?\d*$', re.I)
+GROUND = cap_owner.GROUND
 POWER = re.compile(r'^/?(?!.*(SENSE|_FB|_EN|PGOOD))(\+|VCC|VDD|VBAT|VBUS|VSYS|VIN|VOUT|SYS$|V\d|\d+V\d*|[AD]\d?V(DD|CC|\d))', re.I)
 FAST = re.compile(r'(DQS|DQ\d|DM\d|DMI|SDQ|TX[DPN]?\d|RX[DPN]?\d|DSI|CSI|USB|HDMI|TMDS|LVDS|MDI|SSTX|SSRX|PCIE|TRX|TXRX|(^|[/_])D[PNM+-]$)', re.I)
 CLOCK = re.compile(r'(CLK|SCK|SCLK|LRCK|WCLK|SWCLK|(^|_)CK\d?([_PN]|$))', re.I)
 SLOW = re.compile(r'(_CC\d|_INT|_EN$|_RST|DETECT|_DET$|VBUS|_ID$|_HPD|_CEC|_SDA|_SCL)', re.I)
 QUIET = re.compile(r'(MIC|AIN|(^|_)FB\d?$|SENSE|VREF|XTAL|XIN|XOUT|REFCLK_IN)', re.I)
-ESD = re.compile(r'(TVS|\bESD|USBLC|SMF\d|PRTR|RCLAMP|TPD\d)', re.I)
+ESD = owner.ESD
+ENABLE = re.compile(r'(^|[/_])(EN|ENABLE|PWREN|SHDN)(\d*V?\d*)($|_)', re.I)
 
 
 def pairs(nets):
@@ -90,6 +101,7 @@ class Check:
         self.clock = guess('clock', CLOCK) - self.fast - self.gnd - self.power
         self.quiet = guess('quiet', QUIET) - self.fast - self.clock - self.gnd - self.power
         self.skipped, self.table = [], []
+        self.owned, self.part_owned, self.groups, self.owner_unknown, self.owner_hints = {}, {}, {}, {}, []
 
     # ---- signals -------------------------------------------------------------------------------------------------------
     def _parts(self, net):
@@ -108,6 +120,25 @@ class Check:
                     if abs(lp - ln) > self.lim['pair_skew_mm']:
                         yield Finding('pair_skew', f'{p} {a}-{z}', abs(lp - ln), self.lim['pair_skew_mm'],
                                       f'{p} {lp:.2f} mm, {n} {ln:.2f} mm from {a} to {z}')
+
+    def pair_length(self):
+        """a pair that is joined, equal and side by side can still have been sent round the whole board"""
+        most = self.c.get('pair_max_mm', {})
+        for p, n in self.pairs:
+            g = self.b.graph(p)
+            ends = sorted(self._parts(p) & self._parts(n))
+            for i, a in enumerate(ends):
+                for z in ends[i + 1:]:
+                    d = g.length(a, z)
+                    if d == math.inf:
+                        continue
+                    way = min(math.dist((u.x, u.y), (v.x, v.y)) for u in self.b.of(p)[2] if u.ref == a for v in self.b.of(p)[2] if v.ref == z)
+                    lim = most.get(p, self.lim['pair_max_mm'])
+                    if d > lim:
+                        yield Finding('pair_length', f'{p} {a}-{z}', d, lim, f'{p}: {d:.0f} mm from {a} to {z}, {lim:.0f} mm allowed')
+                    elif p not in most and d > self.lim['pair_detour'] * way and d - way > self.lim['pair_detour_mm']:
+                        yield Finding('pair_length', f'{p} {a}-{z}', d, self.lim['pair_detour'] * way,
+                                      f'{p}: {d:.0f} mm from {a} to {z} for a way of {way:.0f} mm')
 
     def pair_apart(self):
         for p, n in self.pairs:
@@ -273,6 +304,83 @@ class Check:
                 yield Finding('parallel', f'{n} {f}', size, self.lim['parallel_mm'],
                               f'{n} runs {size:.1f} mm close beside {f}', c.x, c.y)
 
+    # ---- is it one piece, and only with itself -------------------------------------------------------------------------
+    def _copper(self):
+        """[(net, layers, shape, the part of a pad, what)] of pads, tracks and vias"""
+        b = self.b
+        return [(p.net, set(p.layers), p.shape, p.ref, f'{p.ref}.{p.num}') for p in b.pads if p.layers and (p.plated or not p.drill)] + \
+            [(t.net, {t.layer}, t.line.buffer(t.width / 2), None, 'track') for t in b.tracks] + \
+            [(v.net, set(v.layers), Point(v.x, v.y).buffer(v.size / 2), None, 'via') for v in b.vias]
+
+    def open(self):
+        """nets whose pads are not all joined by copper, fills counted.  No clash between nets does not mean that each one is whole."""
+        by = collections.defaultdict(list)
+        for net, layers, g, pad, what in self._copper():
+            if net:
+                by[net].append((layers, g, what if pad else None))
+        for (l, net), fills in self.b.fills.items():
+            by[net] += [({l}, g, None) for g in fills]
+        self.pieces = {}
+        for net, items in sorted(by.items()):
+            pads = [i for i, it in enumerate(items) if it[2]]
+            if len(pads) < 2:
+                continue
+            root = list(range(len(items)))
+
+            def find(i):
+                while root[i] != i:
+                    root[i] = i = root[root[i]]
+                return i
+            shapes = [g for _, g, _ in items]
+            for i, j in zip(*STRtree(shapes).query(shapes, 'dwithin', 1e-4)):
+                if i < j and items[i][0] & items[j][0]:
+                    root[find(i)] = find(j)
+            k = collections.Counter(find(i) for i in pads)
+            self.pieces[net] = len(k)
+            if len(k) > 1:
+                few = min(k, key=k.get)
+                names = [items[i][2] for i in pads if find(i) == few]
+                c = shapes[next(i for i in pads if find(i) == few)].centroid
+                yield Finding('open', net, len(k), 1, f'{net} is in {len(k)} pieces; apart from the rest: {", ".join(names[:3])}', c.x, c.y)
+
+    def short(self):
+        """copper of two nets that touches; two pads of one part may (a net tie).  A program that saves the board may then give both one name, and no rule check sees it again."""
+        items = self._copper()
+        shapes = [it[2] for it in items]
+        seen = set()
+        for i, j in zip(*STRtree(shapes).query(shapes, 'intersects')):
+            a, z = items[i], items[j]
+            if i < j and a[0] != z[0] and a[1] & z[1] and not (a[3] and a[3] == z[3]) and (a[0], z[0]) not in seen:
+                c = a[2].intersection(z[2])
+                if a[3] and z[3] and c.area < 1e-4:                             # pad beside pad: edge to edge is a matter of clearance
+                    continue
+                seen |= {(a[0], z[0]), (z[0], a[0])}
+                c = c.centroid
+                yield Finding('short', f'{a[0] or "no net"} {z[0] or "no net"}', 0, 0,
+                              f'{a[4]} of {a[0] or "no net"} touches {z[4]} of {z[0] or "no net"}', c.x, c.y)
+
+    def netlist(self):
+        """pads whose net is not the one of the list that was meant: "netlist" in the config, {"U1.5": "SDA"}"""
+        want = self.c.get('netlist')
+        have = {f'{p.ref}.{p.num}': p.net for p in self.b.pads if p.num}
+        for k, net in sorted((want or {}).items()):
+            if have.get(k) != net:
+                yield Finding('netlist', k, 0, 0, f'{k} is on {have.get(k) or "no net"}, meant was {net or "no net"}' if k in have else f'{k} is gone')
+
+    def questions(self):
+        """things only a person can answer: [text].  They fail nothing."""
+        nets, out = self._netlist, []
+        for n, m in sorted(nets.items()):
+            if n in self.gnd | self.power or n.startswith('unconnected-'):
+                continue
+            if len(m) == 1:
+                out.append(f'{n} has only {m[0][0]}.{m[0][1]}: meant to be open?')
+            elif ENABLE.search(n) and not any(r[0] == 'R' and {p.net for p in self.b.parts[r]} & (self.gnd | self.power) for r, _ in m):
+                out.append(f'{n}: no resistor holds this enable line; what does it do while its driver is off or not fitted?')
+        if not self.b.stackup_given:
+            out.append('the board file says nothing about its layers: heights over the plane are assumed')
+        return out
+
     def detour(self):
         for n in self.b.nets:
             if n in self.gnd | self.power or any(k[1] == n and v for k, v in self.b.fills.items()):
@@ -281,6 +389,10 @@ class Check:
             if len(pads) < 2 or not tracks:
                 continue
             size, best = sum(t.line.length for t in tracks), _tree([(p.x, p.y) for p in pads])
+            if n in self.fast and not any(n in p for p in self.pairs):
+                if size > self.lim['pair_detour'] * best and size - best > self.lim['pair_detour_mm']:
+                    yield Finding('detour', n, size / max(best, 0.1), self.lim['pair_detour'], f'{n}, a fast line: {size:.0f} mm of track for a way of {best:.0f} mm')
+                continue
             if size > self.lim['detour'] * best and size - best > self.lim['detour_mm']:
                 yield Finding('detour', n, size / max(best, 0.1), self.lim['detour'], f'{n}: {size:.0f} mm of track for a way of {best:.0f} mm')
 
@@ -325,6 +437,23 @@ class Check:
             elif mohm > s.get('max_mohm', self.lim['max_mohm']):
                 yield Finding('supply', name, mohm, s.get('max_mohm', self.lim['max_mohm']), f'{mohm:.0f} mOhm')
 
+    def switch_node(self):
+        sheets = {}
+        for ref, own in self._owners()[0].items():
+            if own.role != 'inductor':
+                continue
+            for n in {p.net for p in self.b.parts[ref]} & {p.net for p in self.b.parts[own.chip]} - self.gnd - self.power:
+                try:
+                    sheets[n] = sheets.get(n) or NetSheet(self.b, n)
+                    mohm = sheets[n].between(ref, own.chip).ohm * 1e3
+                except Open:
+                    continue                                    # `open` says so
+                self.table.append(('switch', f'{n} {ref}-{own.chip}', f'{mohm:.1f} mOhm'))
+                if mohm > self.lim['switch_mohm']:
+                    p = self.b.parts[ref][0]
+                    yield Finding('switch_node', f'{n} {ref}-{own.chip}', mohm, self.lim['switch_mohm'],
+                                  f'{n}, the switch node between {ref} and {own.chip}: {mohm:.0f} mOhm, the track is thin or long', p.x, p.y)
+
     def _caps(self):
         return {r: p for r, p in self.b.parts.items() if re.match(r'C[\d_]|C$', r) and len(p) == 2}
 
@@ -354,6 +483,77 @@ class Check:
                 if own and back.net not in own:
                     yield Finding('cap_ground', f'{ref}.{pin.num} {r}', 0, 0,
                                   f'{r} of {ref} pin {pin.num} returns to {back.net}, the chip to {"/".join(sorted(own))}', back.x, back.y)
+
+    def cap_owner(self):
+        """a capacitor away from the chip it belongs to, though another one's may stand there and `capacitor` be content"""
+        nets = self._netlist
+        self.owned, unknown = cap_owner.owners(nets, self.gnd, {r: o for r, o in self._stated().items() if self._is_cap(r)})
+        self.owner_unknown.update({c: 'capacitor: several chips on its rail' for c in unknown})
+        for c, own in self.owned.items():
+            if own.why == 'only chip on the net':               # no word that it is meant for that chip
+                continue
+            at = set(cap_owner.spots(nets, c, own, self.gnd))
+            live = {n for n, m in nets.items() if at & set(m)}
+            d = min((q.shape.distance(p.shape) for q in self.b.parts[c] if q.net in live
+                     for p in self.b.parts[own.chip] if (p.ref, p.num) in at), default=math.inf)
+            if d > self.lim['cap_owner_mm']:
+                q = self.b.parts[c][0]
+                yield Finding('cap_owner', c, d, self.lim['cap_owner_mm'],
+                              f'{c} belongs to {own.chip}{"." + own.pin if own.pin else ""} ({own.why}): {_mm(d)}', q.x, q.y)
+
+    @functools.cached_property
+    def _netlist(self):
+        nets = collections.defaultdict(dict)
+        for p in self.b.pads:
+            if p.net:
+                nets[p.net][p.ref, p.num] = 1
+        return {n: list(m) for n, m in nets.items()}
+
+    def _stated(self):
+        said = {**self.b.owner, **self.c.get('cap_owners', {}), **self.c.get('owners', {})}
+        return {r: o for r, o in said.items() if o != '?'}      # "?" from flow init: not filled in yet
+
+    def _is_cap(self, ref):
+        """one that decouples or filters; between two signal nets it is treated like a series resistor"""
+        return bool(cap_owner.CAP.match(ref)) and len({p.net for p in self.b.parts.get(ref, ())} - self.gnd - self.power) < 2
+
+    def _owners(self):
+        return owner.owners(
+            self._netlist, self.gnd, self.power, {r: o for r, o in self._stated().items() if not self._is_cap(r)},
+            {r: p[0].value for r, p in self.b.parts.items()}, self.b.pin_type, self.c.get('switches'))
+
+    def owner(self):
+        """the other small parts, light and key drivers, and switches (owner.py)"""
+        nets, parts = self._netlist, self.b.parts
+        self.part_owned, self.groups, unknown = self._owners()
+        self.owner_unknown.update(unknown)
+
+        def finding(r, d, role, text):
+            return Finding('owner', r, d, self.lim[f'owner_{role}_mm'], text, parts[r][0].x, parts[r][0].y)
+        for r, own in self.part_owned.items():
+            at = set(cap_owner.spots(nets, r, own, self.gnd))
+            live = {n for n, m in nets.items() if at & set(m)}
+            d = min((q.shape.distance(p.shape) for q in parts[r] if q.net in live for p in parts[own.chip] if (p.ref, p.num) in at), default=math.inf)
+            if d > self.lim[f'owner_{own.role}_mm']:
+                f = finding(r, d, own.role, f'{r} ({own.role}) belongs to {own.chip}{"." + own.pin if own.pin else ""} ({own.why}): {_mm(d)}')
+                if owner.weak(own):
+                    self.owner_hints.append(f)
+                else:
+                    yield f
+        for r, g in self.groups.items():
+            if g.role == 'lights':
+                ends = set(g.ends)
+                d = MultiPoint([(p.x, p.y) for e in {e for e, _ in ends} for p in parts[e] if (p.ref, p.num) in ends]).convex_hull.distance(
+                    MultiPoint([(p.x, p.y) for p in parts[r]]).convex_hull)
+                if d > self.lim['owner_lights_mm']:
+                    yield finding(r, d, 'lights', f'{r} drives {len({e for e, _ in ends})} lights or keys: {_mm(d)} from them')
+            else:
+                mid = {e: MultiPoint([(p.x, p.y) for p in parts[e]]).centroid for e in (r, *g.ends[0], *g.ends[1])}
+                # a host may well stand aside: what counts is the way from the nearest one
+                best = min(mid[h].distance(mid[r]) + mid[r].distance(mid[j]) - mid[h].distance(mid[j]) for h in g.ends[0] for j in g.ends[1])
+                if best > self.lim['owner_switch_mm']:
+                    yield finding(r, best, 'switch', f'{r} joins {" and ".join(g.ends[0])} to {" and ".join(g.ends[1])}, but is not on the way: '
+                                  f'at least {best:.0f} mm longer')
 
     def cap_via(self):
         done = set()
@@ -402,12 +602,49 @@ class Check:
                 if d > self.lim['esd_ground_mm']:
                     yield Finding('esd', f'{ref}.{g.num}', d, self.lim['esd_ground_mm'], f'{ref} pin {g.num}: {_mm(d)} to a {g.net} via', g.x, g.y)
 
-    CHECKS = ('pair_skew', 'pair_apart', 'bus_spread', 'ref_void', 'return_via', 'parallel', 'detour', 'plane_cut',
-              'supply', 'capacitor', 'cap_via', 'thermal', 'esd')
+    # ---- against the board that the core came from ----------------------------------------------------------------------
+    @functools.cached_property
+    def _core(self):
+        return core.Core(self.b, self.c) if self.c.get('core') else None
+
+    def core(self):
+        """parts and copper that were to stay as on the older board"""
+        for key, n, text, x, y in self._core.findings() if self._core else ():
+            yield Finding('core', key, n, 0, text, x, y)
+
+    def core_lines(self):
+        """every fast pair and line that both boards have: no longer, and no more layer changes, than it was"""
+        for ends, mm, vias, same in self._core.compare(self.pairs, self.fast) if self._core else ():
+            name = ' / '.join(n for n, *_ in mm)
+            size = lambda d: f'{d:.1f}' if d < math.inf else 'not joined'
+            self.table.append(('core', name, f'{ends}: ' + ' / '.join(f'{size(a)} -> {size(z)}' for _, a, z in mm) + ' mm, vias '
+                               + ' / '.join(f'{a} -> {z}' for _, a, z in vias) + ('' if same else '  (other ends, so not judged against it)')))
+            for (n, a, z), (_, va, vz) in zip(mm, vias) if same else ():
+                if z > self.lim['core_longer'] * a and z - a > self.lim['core_longer_mm']:
+                    yield Finding('core_lines', f'{n} {ends}', z, a, f'{n}: {size(z)} mm from {ends}, was {a:.1f} mm on the older board')
+                if vz > va:
+                    yield Finding('core_lines', f'{n} vias', vz, va, f'{n}: {vz} vias, had {va} on the older board')
+
+    def _as_before(self, f):
+        """does the older board have this finding too, no worse, at the kept part?  Then it is not this board's doing"""
+        if f.check in ('core', 'core_lines', 'open', 'short', 'netlist', 'supply', 'switch_node'):
+            return False
+        mine = self._core
+        if not any(re.search(rf'(?<!\w){re.escape(n)}(?!\w)', f.key) for n in {mine.new_ref(r) for r in mine.parts} | set(mine.names.values())):
+            return False
+        if self._before is None:
+            old = Check(mine.old, {k: v for k, v in self.c.items() if k not in ('core', 'accept', 'netlist', 'off')})
+            self._before = {(g.check, g.key): g.value for c in self.CHECKS if c not in ('open', 'short', 'supply', 'switch_node') for g in getattr(old, c)()}
+        was = self._before.get((f.check, f.key))
+        return was is not None and (was == f.value or abs(was - f.value) <= 0.05 * abs(was) + 0.05)
+    _before = None
+
+    CHECKS = ('core', 'core_lines', 'open', 'short', 'netlist', 'pair_skew', 'pair_length', 'pair_apart', 'bus_spread', 'ref_void', 'return_via', 'parallel', 'detour', 'plane_cut',
+              'supply', 'switch_node', 'capacitor', 'cap_owner', 'owner', 'cap_via', 'thermal', 'esd')
 
     def run(self, only=None):
         """(findings that count, accepted ones, accept entries that no longer occur)"""
-        found = [f for c in self.CHECKS if (c in only if only else c not in self.c.get('off', ())) for f in getattr(self, c)()]
+        found = [f for c in self.CHECKS if (c in only if only is not None else c not in self.c.get('off', ())) for f in getattr(self, c)()]
         accept = self.c.get('accept', {})
         left, ok, hit = [], [], set()
         for f in found:
@@ -415,9 +652,11 @@ class Check:
             if k and accept[k].strip():
                 ok.append((f, accept[k]))
                 hit.add(k)
+            elif self._core and self._as_before(f):
+                ok.append((f, 'the same on the board the core came from'))
             else:
                 left.append(f)
-        return left, ok, [] if only else sorted(set(accept) - hit)
+        return left, ok, [] if only is not None else sorted(set(accept) - hit)
 
 
 # ---- small geometry
@@ -557,7 +796,7 @@ def main(argv=None):
     if a.do == 'init':
         print(json.dumps(template(a.board), indent=1))
         return 0
-    config = json.load(open(a.config, encoding='utf-8')) if a.config else {}
+    config = core.located(json.load(open(a.config, encoding='utf-8')), a.config) if a.config else {}
     c = Check(a.board, config)
     left, ok, stale = c.run(a.only and a.only.split(','))
     if a.json:

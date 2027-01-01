@@ -187,7 +187,7 @@ def test_plated_pad_joins_layers(tmp_path):
 
 
 def test_thin_supply_is_found_and_widened(tmp_path):
-    cfg = {'supplies': [{'net': 'VCC', 'from': 'J1', 'to': 'U1', 'amps': 1.0}], 'off': ['capacitor']}
+    cfg = {'supplies': [{'net': 'VCC', 'from': 'J1', 'to': 'U1', 'amps': 1.0}], 'off': ['capacitor', 'open']}
     p = supply_board(0.15).save(tmp_path / 'a.kicad_pcb')
     assert checks(Check(p, cfg).run()[0]) == ['ampacity', 'supply']
     f = Fixer(p, cfg)
