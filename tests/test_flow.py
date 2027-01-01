@@ -101,3 +101,26 @@ def test_each_net_has_its_step(tmp_path):
     f.close()
     assert got == {'supply': {'VCC', 'GND', 'LX', 'VFB'}, 'fast': {'USB_DP', 'USB_DN'}, 'quiet': {'SPK_P', 'LINE'}, 'slow': {'SDA'}}
     assert f.feedback == {'VFB'}
+
+
+@pytest.mark.parametrize('blocked', [False, True])
+def test_quiet_lines_move_when_slow_ones_find_no_way(tmp_path, monkeypatch, capsys, blocked):
+    f = flow.Flow(board(tmp_path / 'a.kicad_pcb'), {'supplies': SUPPLY})
+    steps = f.classes()
+    f.quiet = steps['quiet']
+    f.route_quiet(sorted(f.quiet))
+    before, asked, lay = {n: len(f.b.of(n)[0]) for n in f.quiet}, [], f.job
+
+    def job(nets, groups=None, again=(), **k):
+        asked.append(set(again))
+        if again and blocked:                                       # takes them away and finds nothing
+            f.take(lambda p: f.b.save(p, remove=[t for t in f.b.tracks if t.net in again]))
+        elif again:
+            lay(nets, groups, again=again, **k)
+    monkeypatch.setattr(f, 'job', job)                              # the first go finds no way at all
+    f.route_slow(sorted(steps['slow']))
+    assert asked == [set(), f.quiet | steps['slow']]
+    assert bool(f.open_nets(steps['slow'])) == blocked and not f.open_nets(f.quiet)
+    if blocked:
+        assert {n: len(f.b.of(n)[0]) for n in f.quiet} == before and 'as it was' in capsys.readouterr().out
+    f.close()

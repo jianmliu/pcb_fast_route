@@ -16,7 +16,7 @@ PYTHONPATH=src python -m pcb_fast_route.flow check board rules.json           # 
 | 2 `supply` | Feedback lines of the converters, then supplies as wide as their current needs, converter switch nodes, ground vias | Loss from source to load within its limit, capacitors near, no overloaded track or via |
 | 3 `fast` | Pairs side by side on the outer layers, then single fast lines | Length, skew and ground below within their limits |
 | 4 `quiet` | Audio and other sensitive lines one by one (more of them in `"sensitive"`), then clocks | They do not run beside fast lines |
-| 5 `slow` | All others at once by negotiation; those that go the same way run in bundles and turn together | Every net is whole, no short, no long detour |
+| 5 `slow` | All others at once by negotiation; those that go the same way run in bundles and turn together. If room runs out, the quiet lines may move too | Every net is whole, no short, no long detour |
 | 6 `final` | | Every check once more: a later step may have spoilt an earlier one |
 
 It stops at the first step that does not pass, with exit code 1. **"Everything is connected" is not a pass**: a line can be joined and twice as long as it should be.

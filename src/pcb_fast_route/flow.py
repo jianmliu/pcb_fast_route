@@ -11,7 +11,8 @@ board: a .kicad_pcb or an EasyEDA Pro .epcb2; the output is of the same kind.
   2 supply   converter feedback, supplies and ground vias, wide, while there is room; then the loss from source to load against its limit
   3 fast     pairs side by side on the outer layers, then single fast lines; length, skew and ground below against their limits
   4 quiet    audio and other lines that are easily disturbed, one by one, then clocks, away from the fast ones
-  5 slow     all others at once, those that go the same way in bundles that turn together
+  5 slow     all others at once, those that go the same way in bundles that turn together;
+             if room runs out, the quiet lines may move too
   6 final    every check once more on the whole board: what came later may have spoilt what was good
 
 It stops at the first step that does not pass, and the exit code is 1.  "Everything is connected" is not a pass.
@@ -260,10 +261,17 @@ class Flow:
         for g in groups:
             self.say('  together: ' + ' '.join(g))
         self.job(todo, groups)
-        todo = self.open_nets(nets)
-        if todo:
-            self.say(f'  {len(todo)} left open, tried one by one: ' + ' '.join(todo))
-            self.job(todo)
+        mine = sorted((set(nets) | self.quiet) - {t.net for t in self.first.tracks} - {v.net for v in self.first.vias})
+        todo = self.open_nets(sorted(set(nets) | self.quiet))
+        if todo:                                                                # room is short: the quiet lines may move too, all at once
+            self.say(f'  {len(todo)} left open, once more with the quiet and slow lines of this run free to move: ' + ' '.join(todo))
+            before = os.path.join(self.dir, 'before.kicad_pcb')
+            shutil.copy(self.at, before)
+            self.job(sorted({*mine, *todo}), groups, again=mine)
+            now = self.open_nets(sorted(set(nets) | self.quiet))
+            self.say(f'  {len(now)} open after it' + ('' if len(now) < len(todo) else ', no better: as it was'))
+            if len(now) >= len(todo):
+                self.take(lambda p: shutil.copy(before, p))
 
     # ---- the steps
     def near(self):
@@ -324,6 +332,7 @@ class Flow:
     def run(self, route=True, keep_going=False, until='final'):
         """{step: [what is wrong]} of the steps that were done"""
         classes, out, self.routing = self.classes(), {}, route
+        self.quiet = set(classes.get('quiet', ()))
         for step in STEPS[:STEPS.index(until) + 1]:
             self.say(f'== {STEPS.index(step) + 1} {step}')
             nets = sorted(classes.get(step, ()))
