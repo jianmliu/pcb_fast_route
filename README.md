@@ -2,6 +2,31 @@
 
 C-accelerated **45-degree Grid A\* PCB autorouter**, **KRT-inspired Simulated Annealing placement optimizer**, **post-route 2D-Laplace PDN / SI / DFM engineering checker**, **JLCPCB SMT / CPL / drill verifier**, and **Agent Skill** for driving dense 4-layer KiCad PCBs (`JLC04161H-3313` / `JLC04121H-3313`, no-fee `0.50/0.30 mm` vias, zero SMD via-in-pad) to first-spin manufacturing readiness.
 
+## Start Here: One Command, in This Order
+
+```bash
+PYTHONPATH=src python -m pcb_fast_route.flow init  board > rules.json         # its guesses: correct them, fill in every "?"
+PYTHONPATH=src python -m pcb_fast_route.flow run   board rules.json -o out    # .kicad_pcb or EasyEDA Pro .epcb2
+PYTHONPATH=src python -m pcb_fast_route.flow check board rules.json           # the same checks on a board that is routed already
+```
+
+| Step | What is done | What must hold before the next one |
+| --- | --- | --- |
+| 1 `owner` | Nothing is routed. Each small part is matched to the part it belongs to, by statement, circuit role and name, never by where it stands | It stands there. Parts that it cannot tell are listed, not guessed |
+| 2 `supply` | Supplies as wide as their current needs, converter switch nodes, ground vias | Loss from source to load within its limit, capacitors near, no overloaded track or via |
+| 3 `fast` | Pairs side by side on the outer layers, then single fast lines | Length, skew and ground below within their limits |
+| 4 `quiet` | Audio, feedback and other sensitive lines, then clocks | They do not run beside fast lines |
+| 5 `slow` | All others at once by negotiation; those that go the same way run in bundles and turn together | Every net is whole, no short, no long detour |
+| 6 `final` | | Every check once more: a later step may have spoilt an earlier one |
+
+It stops at the first step that does not pass, with exit code 1. **"Everything is connected" is not a pass**: a line can be joined and twice as long as it should be.
+
+- **Placement decides.** If a step does not pass, look at the owners and the placement first, before a bigger board or another run of the router.
+- State in `rules.json`: `supplies` (from, to, amps: without them step 2 does not pass), `owners` for every `"?"`, `switches` for a multiplexer's ends, `pair_max_mm` where an interface has its own limit (`{"USB_DP": 50}`), `route.widths`.
+- A finding that is meant to be so: `"accept": {"owner R12": "the reason"}`.
+- The single tools below (`owner`, `autoroute`, `bundle`, `si_pi`, `si_pi_fix`) are what it calls. Use them for one job on a board; use `flow` for a new one.
+- With `kicad-cli` installed the pours are rebuilt after each step. Without it, and in EasyEDA Pro, rebuild them in the program and run `flow check` again.
+
 ## Highlights
 
 - **Native C 45° Grid A\* Kernel (`src/pcb_fast_route/_grid_astar.c`)**:
@@ -23,8 +48,13 @@ C-accelerated **45-degree Grid A\* PCB autorouter**, **KRT-inspired Simulated An
   - Collision-free opportunistic post-route track widening (`plan_track_widening` / `apply_track_widening_to_pcb`: `0.100 -> 0.105/0.115/0.127 mm` for JLC DFM, `0.15/0.20/0.30 mm` for supplies)
 - **Signal & Supply Repairs (`src/pcb_fast_route/si_pi.py`, `si_pi_fix.py`)**, for what `eng_check` finds or does not look at:
   - Finds gaps in the plane under fast lines (from the filled copper), missing return vias, plane changes, bus spread, track and via current (IPC-2221), capacitor and ESD ground vias
+  - Finds nets in several pieces, copper of two nets that touches (a program that saves the board may then rename one, and no rule check sees it), pads whose net is not the intended one, and lines sent round the board
   - Repairs into a new board file: wide supply ways, length bumps, return vias, ground vias, thermal vias
   - `gate()` stops an export script while findings are left; exceptions need a written reason
+- **Owners (`src/pcb_fast_route/owner.py`, `cap_owner.py`)**: which part each small part belongs to, and whether it stands there
+  - Series resistors (the driving end, from the schematic's pin types), feedback dividers, inductors, crystals, ESD parts, diodes, capacitors; light and key drivers (beside what they drive); switches between two hosts and a connector (on the way)
+  - `python -m pcb_fast_route.owner board` prints the table and what it could not tell
+- **Negotiated routing (`src/pcb_fast_route/negotiate.py`, `autoroute --negotiate`)**: for dense boards. All nets at once, overlaps allowed at first and dearer each lap; lines of a group run and turn together from the first lap
 - **Bundles (`src/pcb_fast_route/bundle.py`)**: routes slow lines that go the same way side by side, as a person does
   - Groups lines by where both ends lie; clocks, fast pairs, quiet analog lines and supplies are left out
   - Takes them off a finished board together and routes them again: a lane beside a mate is cheaper than any other, crossings get dearer each lap
@@ -128,12 +158,16 @@ PYTHONPATH=src python -m pcb_fast_route.easyeda back  PCB1.epcb2 board.kicad_pcb
 
 ## Repository Layout
 ```
-├── plugin.json                            # Agent plugin manifest (v0.5.0)
+├── plugin.json                            # Agent plugin manifest (v0.6.0)
 ├── pyproject.toml                         # Python package configuration
 ├── Makefile                               # Build & test targets
 ├── src/pcb_fast_route/
 │   ├── __init__.py                        # Kernel compiler/loader helpers
 │   ├── _grid_astar.c                      # Native C 45-degree Grid A* engine
+│   ├── flow.py                            # START HERE: the whole order in one command, checked after every step
+│   ├── owner.py                           # Which part each small part belongs to
+│   ├── cap_owner.py                       # The same for capacitors
+│   ├── negotiate.py                       # Dense boards: all nets at once, in bundles
 │   ├── fast_route.py                      # Multi-stage PCB autorouter + In1 lift-out + detour shortener
 │   ├── fast_place.py                      # SA PCB placement optimizer
 │   ├── sexpr.py                           # KiCad 8/9/10 S-expression parser
@@ -160,6 +194,10 @@ PYTHONPATH=src python -m pcb_fast_route.easyeda back  PCB1.epcb2 board.kicad_pcb
     ├── test_grid_astar.py                 # Native C kernel unit tests
     ├── test_fast_route_fixes.py           # Rip-up symmetry, plane-blocker protection & detour shortening tests
     ├── test_pdn_and_eng_check.py          # 2D Laplace PDN, engineering/SI gates & track-widening tests
+    ├── test_flow.py                       # The whole order, and the limits that stop it
+    ├── test_owner.py                      # Owners by role, open nets, shorts
+    ├── test_cap_owner.py                  # Owners of capacitors
+    ├── test_negotiate.py                  # Negotiated routing
     ├── test_bundle.py                     # Grouping, side-by-side routing and clean-up of old copper
     ├── test_easyeda.py                    # EasyEDA Pro boards: read, routed, written back
     ├── test_si_pi.py                      # Checks, repairs and simulations on small drawn boards

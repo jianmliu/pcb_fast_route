@@ -6,6 +6,8 @@ copy with the new tracks and vias.  What is already routed stays, unless --again
   --skip NET,...      leave these nets open (names or patterns, as in SD_*), for instance those a pour will connect
   --again NET,...     take the tracks and vias of these nets away first
   --width NET=MM      a wider track for a net or pattern; may be given more than once
+  --negotiate         all nets at once, overlaps allowed at first and dearer each lap (negotiate.py), instead of one after the
+                      other: for dense boards.  Lines that go the same way then run side by side and turn together
   --clearance, --track, --neck, --via, --drill     mm; an EasyEDA board brings its own.  --neck is the width a track may
                       fall back to where --track does not fit
 
@@ -15,7 +17,9 @@ Exit code 1 if a net stays open or the new copper comes too near to something.""
 import argparse
 import collections
 import fnmatch
+import json
 import math
+import os
 import sys
 import types
 
@@ -25,7 +29,7 @@ from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import polygonize
 from shapely.strtree import STRtree
 
-from . import easyeda, fast_route
+from . import easyeda, fast_route, negotiate
 from .kicad_board import Board
 
 RULES = {'clearance': 0.15, 'width': 0.2, 'min_width': 0.15, 'via': 0.6, 'drill': 0.3, 'hole_gap': 0.25}
@@ -37,11 +41,17 @@ def _match(net, patterns):
 
 
 def board_rules(path):
-    """what the board itself says: EasyEDA's default rules, or clearance and hole distance of a KiCad project"""
+    """what the board itself says: EasyEDA's default rules, or clearance, hole distance and the default net class of a KiCad project"""
     if easyeda.is_easyeda(path):
         return easyeda.Source(path).rules()
     from .si_pi_fix import project_rules
-    return {k: v for k, v in project_rules(path).items() if k in RULES}
+    out = {k: v for k, v in project_rules(path).items() if k in RULES}
+    try:
+        with open(os.path.splitext(path)[0] + '.kicad_pro', encoding='utf-8') as f:
+            default = next((c for c in json.load(f)['net_settings']['classes'] if c.get('name') == 'Default'), {})
+    except (OSError, ValueError, KeyError, TypeError):
+        default = {}
+    return {**out, **{k: default[q] for k, q in (('width', 'track_width'), ('via', 'via_diameter'), ('drill', 'via_drill')) if default.get(q)}}
 
 
 def _parts_of(g):
@@ -214,7 +224,12 @@ class Job:
             D=D, BOARD_W=self.w, BOARD_H=self.h, CLR=r["clearance"] + extra, TRACK_W=r['min_width'], VIA_D=r['via'], VIA_DRILL=r['drill'], pads=pads,
             net_names=names, NID={n: i for i, n in enumerate(names)}, POWER_NETS=wide, width=self.width, G=fast_route.GRID), copper
 
-    def run(self, laps=55):
+    def run(self, laps=55, groups=None, minutes=None, say=print):
+        """groups: None routes net after net; a list of nets that go together ([] for none) routes all at once by negotiation"""
+        self.groups, self.minutes, self.say = groups, minutes, say
+        return self._twice(laps)
+
+    def _twice(self, laps):
         """routes; self.new_tracks [(net, layer, width, points)], self.new_vias [(net, x, y, size, drill)], self.open [(net, pieces)].
         The router works on a grid and joins pads off it with short pieces, so a gap may come out a little small: then once more with some to spare."""
         self._run(laps, 0.0)
@@ -232,11 +247,19 @@ class Job:
                 route.pads = [p._replace(net='') if p.net == net else p for p in route.pads]
         wires = route.D.PREWIRE                                                 # its tracks stay in `copper`, as something to keep off
         wires['tracks'] = [t for t in wires['tracks'] if not _match(t[0], self.skip)]
-        fr = Router(route, copper)
-        for ko in self.via_keep:
-            fr._stamp_mask(*fast_route._rasterize_poly(list(ko)), (0,), fast_route.WALL, is_via=True)
-        fr.run(max_laps=laps)
-        fr.rest_of_planes()
+        layers, fast_route.NL = fast_route.NL, 3 if self.groups is None else 4   # one more for the negotiation's books
+        try:
+            fr = Router(route, copper)
+            for ko in self.via_keep:
+                fr._stamp_mask(*fast_route._rasterize_poly(list(ko)), (0,), fast_route.WALL, is_via=True)
+            if self.groups is None:
+                fr.run(max_laps=laps)
+            else:
+                groups = [[n for n in g if not _match(n, self.skip)] for g in self.groups]
+                negotiate.Negotiator(fr, groups=[g for g in groups if len(g) > 1], log=self.say).run(laps=laps, minutes=self.minutes)
+            fr.rest_of_planes()
+        finally:
+            fast_route.NL = layers
         r = self.rules
         at = lambda p: (round(p[0] + self.dx, 4), round(p[1] + self.dy, 4))
         name = route.net_names
@@ -327,6 +350,7 @@ def main(argv=None):
     a.add_argument('--skip', default='')
     a.add_argument('--again', default='')
     a.add_argument('--width', action='append', default=[], metavar='NET=MM')
+    a.add_argument('--negotiate', action='store_true')
     a.add_argument('--laps', type=int, default=55, help='rounds of rip-up and retry')
     for k in ('clearance', 'track', 'neck', 'via', 'drill'):
         a.add_argument('--' + k, type=float)
@@ -337,7 +361,12 @@ def main(argv=None):
     print('mm: ' + ', '.join(f'{k} {job.rules[k]}' for k in RULES))
     print('routing on ' + ', '.join(job.layer) + ''.join(f'; {l} is a plane of {n}' for n, (l, _) in job.planes.items())
           + (f'; not used: {", ".join(job.unused)}' if job.unused else ''))
-    job.run(a.laps)
+    groups = None
+    if a.negotiate:
+        from . import bundle
+        from .si_pi import Check
+        groups = [g for g in bundle.groups(Check(job.b), bundle.OPTIONS, names(a.skip)) if len(g) > 1]
+    job.run(a.laps, groups)
     job.save(a.out)
     near = job.near()
     print(f'{a.out}: {sum(LineString(t[3]).length for t in job.new_tracks):.1f} mm of new track, {len(job.new_vias)} new vias, {len(job.gone)} old pieces taken away')

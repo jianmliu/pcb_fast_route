@@ -305,7 +305,7 @@ class Source:
 
     def _edges(self):
         """outline and slots as rings and open lines"""
-        self.edge = []
+        self.edge, loose = [], []
         for r in self.doc.all('BOARD', 'POLY', 'LINE', 'ARC'):
             b = r.body
             if r.type == 'BOARD':
@@ -313,10 +313,25 @@ class Source:
             elif b['layerId'] == OUTLINE or b.get('polyType') == 'BOARD_OUTLINE':
                 if r.type == 'POLY':
                     pts = points(b['path'])
-                    self.edge.append(pts if math.dist(pts[0], pts[-1]) < 0.01 or b.get('polyType') != 'BOARD_OUTLINE' else pts + pts[:1])
+                    self.edge.append(pts)
+                    if math.dist(pts[0], pts[-1]) >= 0.01 and b.get('polyType') == 'BOARD_OUTLINE':
+                        loose.append(pts)
                 else:
                     p, q = (b['startX'], b['startY']), (b['endX'], b['endY'])
                     self.edge.append([p, q] if r.type == 'LINE' else [p] + _arc(p, q, b['angle']))
+        # an outline drawn as several pieces: ends that all but meet are one point; a piece that meets no other is a ring left open
+        ends = []
+        for pts in self.edge:
+            for i in (0, -1):
+                at = next((q for q in ends if math.dist(q, pts[i]) < 0.2), None)
+                if at is None:
+                    ends.append(tuple(pts[i]))
+                else:
+                    pts[i] = at
+        used = collections.Counter(tuple(pts[i]) for pts in self.edge if tuple(pts[0]) != tuple(pts[-1]) for i in (0, -1))
+        for pts in loose:
+            if used[tuple(pts[0])] == used[tuple(pts[-1])] == 1:
+                pts.append(pts[0])
 
     def rules(self):
         """the board's default rules in mm: clearance, width, min_width, via, drill; what the file does not say is left out"""
@@ -349,7 +364,8 @@ def _shape_mm(g):
 def _pad_copper(p):
     """shape of a pad on the board, in mil"""
     own = [p.pad['defaultPad']] + [s['pad'] for s in p.pad.get('specialPad') or ()]
-    g = max((pad_shape(d) for d in own), key=lambda g: g.area)
+    x, y = p.pad['centerX'], p.pad['centerY']                   # a polygon's points count from the footprint's origin, not from the pad's middle
+    g = max((affine_transform(pad_shape(d), [1, 0, 0, 1, -x, -y]) if d['padType'] == 'POLYGON' else pad_shape(d) for d in own), key=lambda g: g.area)
     a = math.radians(p.angle)
     m = -1 if p.flip else 1                                     # upside down in the pad's own frame, see turned()
     return affine_transform(g, [math.cos(a), -m * math.sin(a), math.sin(a), m * math.cos(a), p.x, p.y])

@@ -28,9 +28,10 @@ from shapely.geometry import LineString, Point, Polygon, box as sbox
 from shapely.ops import unary_union
 
 try:
-    from . import cap_owner
+    from . import cap_owner, owner
 except ImportError:                                         # run as a script
     import cap_owner
+    import owner
 
 
 GRID = 0.25  # placement snap grid (mm)
@@ -202,7 +203,13 @@ class PlacementProblem:
         stated.update(getattr(P, 'CAP_OWNERS', {}))
         grounds = {n for n in self.NETS if cap_owner.GROUND.search(n)}          # PLANES may hold a supply too
         self.cap_owners, self.cap_unknown = cap_owner.owners(self.NETS, grounds, stated)
-        for ref, own in self.cap_owners.items():
+        # and the other small parts to theirs (owner.py; stated in PART_OWNERS, pin types in PIN_TYPES); pull-ups may stand anywhere
+        self.part_owners, self.part_groups, self.part_unknown = owner.owners(
+            self.NETS, grounds, set(self.POWER_NETS) - grounds, getattr(P, 'PART_OWNERS', {}),
+            {r: getattr(q, 'value', '') for r, q in A.PARTS.items()}, getattr(P, 'PIN_TYPES', {}))
+        for ref, own in {**self.cap_owners, **self.part_owners}.items():
+            if getattr(own, 'role', '') in ('pull', 'lamp'):
+                continue
             if ref in self.decap_targets or ref not in self.movable or own.chip not in self.locked:
                 continue
             pts = []
@@ -213,9 +220,11 @@ class PlacementProblem:
             if pts:
                 bx, by = self.base_placed[ref][0], self.base_placed[ref][1]
                 x, y = min(pts, key=lambda t: (t[0] - bx) ** 2 + (t[1] - by) ** 2)      # one of the owner's own pins
-                self.decap_targets[ref] = (own.chip, x, y, 4.5)
+                self.decap_targets[ref] = (own.chip, x, y, owner.LIMITS.get(getattr(own, 'role', ''), 4.5))
         if self.cap_unknown:
             print('capacitors whose chip is unknown (state them in CAP_OWNERS):', ', '.join(self.cap_unknown))
+        if self.part_unknown:
+            print('other parts whose owner is unknown (state them in PART_OWNERS):', ', '.join(sorted(self.part_unknown)))
 
         # Precompute static occupancy grids (with locked parts stamped) for fast O(1) legality checks
         self.static_occ = {}

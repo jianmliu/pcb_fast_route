@@ -9,7 +9,7 @@ the nearest chip only repeats the placement's own mistake, so the position is ne
      a chip before its coil or its connector
   3. the only chip on the capacitor's net
 
-What is left is reported as unknown, not guessed.
+What is left is reported as unknown, not guessed.  The other small parts: owner.py.
 """
 import collections
 import re
@@ -23,6 +23,14 @@ HOST = re.compile(r'(U|IC|J|MK|Y|L|Q)(\d|_|$)')             # what a capacitor m
 
 def _words(ref):
     return [w for w in re.split(r'[_\-]', ref)[1:] if w]
+
+
+def named(part, others):
+    """the one of `others` that a part's name speaks of (R_PA_IN: U_PA), None if none or several do equally"""
+    words = collections.Counter(_words(part))
+    got = sorted(((len(_words(r)), bool(CHIP.match(r)), r) for r in others if HOST.match(r) and _words(r)
+                  and not collections.Counter(_words(r)) - words), reverse=True)
+    return got[0][2] if got and (len(got) == 1 or got[0][:2] > got[1][:2]) else None
 
 
 def owners(nets, grounds, stated=None):
@@ -51,11 +59,9 @@ def owners(nets, grounds, stated=None):
             continue                                         # a coupling capacitor: it decouples nothing
         on = {r for r, _ in nets[next(iter(live))]} - {c}
         chips = sorted(r for r in on if CHIP.match(r))
-        words = collections.Counter(_words(c))
-        named = sorted(((len(_words(r)), bool(CHIP.match(r)), r) for r in on if HOST.match(r) and _words(r)
-                        and not collections.Counter(_words(r)) - words), reverse=True)
-        if named and (len(named) == 1 or named[0][:2] > named[1][:2]):
-            found[c] = Owner(named[0][2], None, 'name')
+        host = named(c, on)
+        if host:
+            found[c] = Owner(host, None, 'name')
         elif len(chips) == 1:
             found[c] = Owner(chips[0], None, 'only chip on the net')
         elif chips:

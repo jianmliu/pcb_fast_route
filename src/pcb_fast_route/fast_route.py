@@ -262,7 +262,8 @@ class FastRouter:
         self.hole_clr = float(getattr(D, 'KICAD_RULES', {}).get('min_hole_clearance', 0.20))
         self.hole_h2h = float(getattr(D, 'KICAD_RULES', {}).get('min_hole_to_hole', 0.25))
         self.via_keep_mm = max(VIA_D / 2.0 + CLR, VIA_DRILL / 2.0 + self.hole_clr)
-        self.tt_rad = 4
+        # cells at most tt_rad apart are blocked, so the nearest free one is sqrt(tt_rad^2 + 1) away: 4 for 0.10 + 0.10 mm
+        self.tt_rad = max(1, math.ceil(math.sqrt(max(0.0, ((TRACK_W + CLR) / GRID) ** 2 - 1)) - 1e-6))
         self.tv_rad = int(math.ceil((TRACK_W / 2.0 + self.via_keep_mm) / GRID))
         self.vv_rad = int(math.ceil(max(VIA_D + CLR, VIA_DRILL + self.hole_h2h, (VIA_D + VIA_DRILL) / 2.0 + self.hole_clr) / GRID - 1e-6))
 
