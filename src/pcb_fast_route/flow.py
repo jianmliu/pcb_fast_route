@@ -8,9 +8,9 @@ board: a .kicad_pcb or an EasyEDA Pro .epcb2; the output is of the same kind.
 
   1 owner    every small part stands at the part it belongs to.  Nothing is routed before that: a part in the wrong place
              costs long tracks later, and no router can take them back
-  2 supply   supplies and ground vias, wide, while there is room; then the loss from source to load against its limit
+  2 supply   converter feedback, supplies and ground vias, wide, while there is room; then the loss from source to load against its limit
   3 fast     pairs side by side on the outer layers, then single fast lines; length, skew and ground below against their limits
-  4 quiet    audio, feedback and other lines that are easily disturbed, then clocks, away from the fast ones
+  4 quiet    audio and other lines that are easily disturbed, one by one, then clocks, away from the fast ones
   5 slow     all others at once, those that go the same way in bundles that turn together
   6 final    every check once more on the whole board: what came later may have spoilt what was good
 
@@ -26,6 +26,7 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -35,7 +36,7 @@ from . import bundle, easyeda
 from .autoroute import RULES, Job, board_rules
 from .kicad_board import Board, kid, kids
 from .pdn import RHO, ampacity
-from .si_pi import Check, pairs, template
+from .si_pi import Check, _match, pairs, template
 from .si_pi_fix import Fixer
 
 STEPS = ('owner', 'supply', 'fast', 'quiet', 'slow', 'final')
@@ -47,6 +48,10 @@ CHECKS = {
     'slow': ('open', 'short', 'detour'),
 }
 ROUTE = {'pair_width': None, 'pair_gap': None, 'supply_width': None, 'minutes': 10, 'laps': 80, 'widths': {}, 'pours': None}
+
+
+# audio, references and a backlight's own line: in the quiet step, one by one; never in a bundle.  More in the config: "sensitive": ["NAME*"]
+SENSITIVE = re.compile(r'(^|[/_])(AEC|HPA?|SPK|[LR]OUT|AOUT|MK\d|MIX|V?REF|I2S|PDM|PA_(IN|OUT|BYP)|LED_[AK]$|\w*_?COMP$|CODEC)', re.I)
 
 
 class Flow:
@@ -120,11 +125,16 @@ class Flow:
         c = Check(self.b, self.c)
         left = {n for n in self.b.nets if len({(p.ref, p.num, p.x, p.y) for p in self.b.of(n)[2]}) > 1} - self.pours
         out = {}
-        for step, nets in (('supply', c.power | set(self.planes) | c.gnd), ('fast', c.fast), ('quiet', c.quiet | c.clock)):
+        owners = c._owners()[0]
+        # a converter's feedback is short and sits among its supply pins: laid first of all, or the wide copper shuts it in
+        self.feedback = {n for r, o in owners.items() if o.role == 'feedback' for p in self.b.parts[r] for n in [p.net]
+                         if n not in c.power | c.gnd and {q.ref for q in self.b.of(n)[2]} & {o.chip}}
+        quiet = c.quiet | c.clock | {n for n in left if SENSITIVE.search(n)} | _match(left, self.c.get('sensitive', ()))
+        for step, nets in (('supply', c.power | set(self.planes) | c.gnd | self.feedback), ('fast', c.fast), ('quiet', quiet)):
             out[step] = nets & left
             left -= out[step]
         # a converter's switch node and the net behind its diode carry the full current, whatever they are called
-        sw = {p.net for r, o in c._owners()[0].items() if o.role == 'inductor' for p in self.b.parts[r]} & left
+        sw = {p.net for r, o in owners.items() if o.role == 'inductor' for p in self.b.parts[r]} & left
         out['supply'] |= sw
         out['slow'] = left - sw
         for k in ('fast', 'quiet'):
@@ -156,7 +166,7 @@ class Flow:
         """the grid router on these nets only; the others are in the way, and stay"""
         job = Job(self.b, self.rules, [glob.escape(n) for n in self.b.nets if n not in nets], [glob.escape(n) for n in again], widths)
         with contextlib.redirect_stdout(io.StringIO()):
-            job.run(laps or (self.opt['laps'] if groups is not None else 30), groups, self.opt['minutes'], lambda s: None)
+            job.run(laps or (self.opt['laps'] if groups is not None else 12), groups, self.opt['minutes'], lambda s: None)
         self.take(job.save)
         return job
 
@@ -173,6 +183,10 @@ class Flow:
                 self.say('  ' + s)
 
     def route_supply(self, nets):
+        first = self.open_nets(self.feedback)
+        if first:
+            self.say('  feedback first: ' + ' '.join(first))
+            self.job(first)
         todo = self.open_nets(nets)
         if todo:
             widths = [(glob.escape(n), self.width_for(n)) for n in todo if n not in self.planes]
@@ -189,22 +203,30 @@ class Flow:
             self.take(fix.save)
 
     def route_fast(self, nets):
-        was = len(self.open_nets(nets))
-        self._lay_fast(nets)
+        self.with_room(nets, self._lay_fast)
+        self.repair('length', 'return')
+
+    def route_quiet(self, nets):
+        self.with_room(nets, self._lay_quiet)
+
+    def with_room(self, nets, lay):
+        """lay the nets; what finds no way gets another chance without the ground vias, which came first and find
+        another place more easily than a line does"""
+        if not self.open_nets(nets):
+            return
+        lay(nets)
         shut = self.open_nets(nets)
-        if shut and was and self.planes:
-            # the ground vias came first and may stand in the way; they find another place more easily than a pair does
+        if shut and self.planes:
             self.say('  once more with the ground vias laid after them, for ' + ' '.join(shut))
             old = {(round(v.x, 3), round(v.y, 3)) for v in self.first.vias}
             kept = {t.line.wkt for t in self.first.tracks}
             gone = [v for v in self.b.vias if v.net in self.planes and (round(v.x, 3), round(v.y, 3)) not in old] + \
                 [t for t in self.b.tracks if t.net in self.planes and t.line.wkt not in kept]
             self.take(lambda p: self.b.save(p, remove=gone))
-            self._lay_fast(nets)
+            lay(nets)
             self.job(self.open_nets(self.planes))
             self.refill()
             self.repair('ground', 'thermal')
-        self.repair('length', 'return')
 
     def _lay_fast(self, nets):
         todo, c = set(self.open_nets(nets)), Check(self.b, self.c)
@@ -216,7 +238,7 @@ class Flow:
         if rest:
             self.side_by_side([[n] for n in sorted(rest)], self.rules['min_width'], self.rules['clearance'])
 
-    def route_quiet(self, nets):
+    def _lay_quiet(self, nets):
         todo = set(self.open_nets(nets))
         clock = Check(self.b, self.c).clock
         for part in (todo - clock, todo & clock):
@@ -226,7 +248,7 @@ class Flow:
                 self.side_by_side(both + one, self.rules['min_width'], self.rules['clearance'])
         todo = self.open_nets(nets)
         if todo:                                                                # no way on the two outer layers
-            self.job(todo)
+            self.job(todo, [], laps=20)
 
     def route_slow(self, nets):
         todo = self.open_nets(nets)

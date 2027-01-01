@@ -90,3 +90,14 @@ def test_a_pour_that_was_never_filled_is_not_routed_as_tracks(tmp_path):
     assert f.pours == {'GND'} and 'never filled' in said[0]
     assert all('GND' not in nets for nets in f.classes().values())
     f.close()
+
+
+def test_each_net_has_its_step(tmp_path):
+    d = Draw().part('U1', 5, 5, pads('VCC', 'LX', 'VFB', 'GND', 'SPK_P', 'USB_DP', 'USB_DN', 'LINE', 'SDA'))
+    d.part('U2', 30, 5, pads('VCC', 'GND', 'SPK_P', 'USB_DP', 'USB_DN', 'LINE', 'SDA')).part('L1', 8, 5, pads('LX', 'VCC'))
+    d.part('R1', 8, 8, pads('VFB', 'VCC')).part('R2', 8, 11, pads('VFB', 'GND'))
+    f = flow.Flow(d.save(tmp_path / 'a.kicad_pcb'), {'sensitive': ['LIN*']})
+    got = f.classes()
+    f.close()
+    assert got == {'supply': {'VCC', 'GND', 'LX', 'VFB'}, 'fast': {'USB_DP', 'USB_DN'}, 'quiet': {'SPK_P', 'LINE'}, 'slow': {'SDA'}}
+    assert f.feedback == {'VFB'}

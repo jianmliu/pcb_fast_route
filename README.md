@@ -13,9 +13,9 @@ PYTHONPATH=src python -m pcb_fast_route.flow check board rules.json           # 
 | Step | What is done | What must hold before the next one |
 | --- | --- | --- |
 | 1 `owner` | Nothing is routed. Each small part is matched to the part it belongs to, by statement, circuit role and name, never by where it stands | It stands there. Parts that it cannot tell are listed, not guessed |
-| 2 `supply` | Supplies as wide as their current needs, converter switch nodes, ground vias | Loss from source to load within its limit, capacitors near, no overloaded track or via |
+| 2 `supply` | Feedback lines of the converters, then supplies as wide as their current needs, converter switch nodes, ground vias | Loss from source to load within its limit, capacitors near, no overloaded track or via |
 | 3 `fast` | Pairs side by side on the outer layers, then single fast lines | Length, skew and ground below within their limits |
-| 4 `quiet` | Audio, feedback and other sensitive lines, then clocks | They do not run beside fast lines |
+| 4 `quiet` | Audio and other sensitive lines one by one (more of them in `"sensitive"`), then clocks | They do not run beside fast lines |
 | 5 `slow` | All others at once by negotiation; those that go the same way run in bundles and turn together | Every net is whole, no short, no long detour |
 | 6 `final` | | Every check once more: a later step may have spoilt an earlier one |
 
