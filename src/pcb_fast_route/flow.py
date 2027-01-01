@@ -6,6 +6,7 @@
 
 board: a .kicad_pcb or an EasyEDA Pro .epcb2; the output is of the same kind.
 
+  0 core     only with "core" in the config: the proven part of an older board, parts and copper, is brought over and locked (core.py)
   1 owner    every small part stands at the part it belongs to.  Nothing is routed before that: a part in the wrong place
              costs long tracks later, and no router can take them back
   2 supply   converter feedback, supplies and ground vias, wide, while there is room; then the loss from source to load against its limit
@@ -35,6 +36,7 @@ import tempfile
 
 from . import bundle, easyeda
 from .autoroute import RULES, Job, board_rules
+from .core import Core, located
 from .kicad_board import Board, kid, kids
 from .pdn import RHO, ampacity
 from .si_pi import Check, _match, pairs, template
@@ -42,6 +44,7 @@ from .si_pi_fix import Fixer
 
 STEPS = ('owner', 'supply', 'fast', 'quiet', 'slow', 'final')
 CHECKS = {
+    'core': ('core', 'short'),
     'owner': ('netlist', 'cap_owner', 'owner'),
     'supply': ('short', 'supply', 'switch_node', 'capacitor', 'cap_via', 'thermal', 'esd'),
     'fast': ('short', 'pair_length', 'pair_skew', 'pair_apart', 'bus_spread', 'ref_void', 'return_via', 'plane_cut'),
@@ -172,6 +175,16 @@ class Flow:
         return job
 
     def side_by_side(self, groups, width, gap):
+        began = {t.net for t in self.first.tracks} | {v.net for v in self.first.vias}
+        part = [g for g in groups if set(g) & began]
+        if part:                                                                # bundle.py would take their old copper off
+            nets = [n for g in part for n in g]
+            self.job(nets, part, [(glob.escape(n), width) for n in nets])
+        groups = [g for g in groups if not set(g) & began]
+        if groups:
+            self._both_sides(groups, width, gap)
+
+    def _both_sides(self, groups, width, gap):
         """the two-layer router of bundle.py: keeps off fast, clock and quiet lines and off gaps in the plane"""
         r = self.rules
         opt = {**bundle.OPTIONS, 'width': width, 'clearance': gap, 'via': r['via'], 'drill': r['drill'], 'hole_to_hole': r['hole_gap']}
@@ -310,7 +323,7 @@ class Flow:
             bad += [f'{a} is {d} mm from {z or "copper without a net"} on {l} at {x}, {y}' for a, z, l, d, x, y in self.near()]
             bad += [f'accept "{k}" no longer occurs, take it off the list' for k in stale]
         for kind, name, text in c.table:
-            if step != 'final' or kind in ('pair', 'supply'):
+            if step != 'final' or kind in ('pair', 'supply', 'core'):
                 self.say(f'  {kind:7} {name}  {text}')
         for f, why in ok:
             self.say(f'  accepted: {f.text}: {why}')
@@ -329,9 +342,35 @@ class Flow:
             self.say(f'  not checked: {s}')
         return bad
 
+    def report(self, step, bad):
+        for s in bad:
+            self.say(f'! {s}')
+        self.say(f'  {step}: ' + (f'NOT PASSED, {len(bad)} findings' if bad else 'passed'))
+        return bad
+
+    def bring_core(self):
+        """parts and copper of the older board, in their place and locked; from here on they count as what was there first"""
+        block = Core(self.b, self.c)
+        got = []
+        self.take(lambda p: got.extend(block.carry(p, move=not easyeda.is_easyeda(self.source))))
+        moved, tracks, vias = got
+        x, y, turn = block.at
+        self.say(f'  {len(block.parts)} parts of {os.path.basename(self.c["core"]["board"])} stay together, moved by {x:g}, {y:g} mm and turned {turn:g}; '
+                 f'{tracks} tracks and {vias} vias brought over' + (f'; put in place: {" ".join(moved)}' if moved else ''))
+        self.refill()
+        self.first = self.b
+
     def run(self, route=True, keep_going=False, until='final'):
         """{step: [what is wrong]} of the steps that were done"""
-        classes, out, self.routing = self.classes(), {}, route
+        out, self.routing = {}, route
+        if self.c.get('core'):
+            self.say('== 0 core')
+            if route:
+                self.bring_core()
+            out['core'] = self.report('core', self.judge('core'))
+            if out['core'] and not keep_going:
+                return out
+        classes = self.classes()
         self.quiet = set(classes.get('quiet', ()))
         for step in STEPS[:STEPS.index(until) + 1]:
             self.say(f'== {STEPS.index(step) + 1} {step}')
@@ -339,10 +378,7 @@ class Flow:
             if route and nets:
                 getattr(self, 'route_' + step)(nets)
                 self.refill()
-            out[step] = self.judge(step, nets)
-            for s in out[step]:
-                self.say(f'! {s}')
-            self.say(f'  {step}: ' + (f'NOT PASSED, {len(out[step])} findings' if out[step] else 'passed'))
+            out[step] = self.report(step, self.judge(step, nets))
             if out[step] and not keep_going:
                 break
         if self.b.fills and not self.refilled and route:
@@ -386,7 +422,7 @@ def main(argv=None):
     if not a.config:
         raise SystemExit('needs the config: python -m pcb_fast_route.flow init board > rules.json, then correct it')
     with open(a.config, encoding='utf-8') as f:
-        config = json.load(f)
+        config = located(json.load(f), a.config)
     flow = Flow(a.board, config)
     try:
         out = flow.run(a.do == 'run', a.keep_going, a.until)

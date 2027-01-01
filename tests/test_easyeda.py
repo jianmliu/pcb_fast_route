@@ -277,3 +277,20 @@ def test_an_outline_in_two_pieces_is_one_ring(tmp_path):
     from shapely.ops import polygonize
     rings = list(polygonize(Board(f).edges))
     assert len(rings) == 1 and rings[0].area == pytest.approx(2000 * 1200 * MIL ** 2, rel=1e-3)
+
+
+def test_the_core_of_an_older_easyeda_board(tmp_path, capsys):
+    from pcb_fast_route import flow
+    f, old, out = board(tmp_path), tmp_path / 'old.epcb2', tmp_path / 'out.epcb2'
+    (tmp_path / 'c.json').write_text('{"supplies": []}')
+    assert flow.main(['run', str(f), str(tmp_path / 'c.json'), '-o', str(old)]) == 0
+    (tmp_path / 'c.json').write_text('{"supplies": [], "core": {"board": "old.epcb2", "parts": ["U1", "U2"]}}')
+    assert flow.main(['run', str(f), str(tmp_path / 'c.json'), '-o', str(out)]) == 0
+    said = capsys.readouterr().out
+    assert '2 parts of old.epcb2 stay together' in said and 'passed: core, owner' in said
+    a, z = ({(round(t.line.length, 2), t.layer) for t in Board(p).of('B')[0]} for p in (old, out))
+    assert a == z                                                               # the net between the two, as it was
+    (tmp_path / 'two').mkdir()
+    moved = board(tmp_path / 'two', parts=[(r, k, x + 50 * (r == 'U2'), *more) for r, k, x, *more in PARTS])
+    assert flow.main(['run', str(moved), str(tmp_path / 'c.json'), '-o', str(tmp_path / 'no.epcb2')]) == 1
+    assert 'the core wants' in capsys.readouterr().out                          # parts cannot be moved from here

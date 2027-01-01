@@ -60,6 +60,7 @@ class Fixer:
         self.rules = {**{k: max(v, project.get(k, 0)) for k, v in RULES.items()}, **(config or {}).get('rules', {})}
         self.tracks, self.vias, self.gone, self.log = [], [], [], []
         self._foreign = {}
+        self.hold = set(self.check._core.names.values()) if self.check._core else set()     # lines that stay as they are
 
     # ---- room ----------------------------------------------------------------------------------------------------------
     def foreign(self, net, layer, zones=True):
@@ -195,6 +196,9 @@ class Fixer:
 
     def stretch(self, net, extra, ends):
         """45 degree bumps on straight tracks between the ends until the line is `extra` longer"""
+        if net in self.hold:
+            self.log.append(f'length: {net}: belongs to the core, left as it is')
+            return
         way = self._way(net, *ends)
         r, need = self.rules, extra
         for t in sorted(way, key=lambda t: -t.line.length):

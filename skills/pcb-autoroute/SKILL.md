@@ -25,6 +25,7 @@ Drive dense 4-layer KiCad boards (`JLC04161H-3313` / `JLC04121H-3313`) not only 
 
 ## Start Here
 `python -m pcb_fast_route.flow init|run|check` does the work in the order that holds for every board, KiCad or EasyEDA Pro, and checks after each step: **1 owners and placement, 2 supplies, 3 fast pairs, 4 quiet lines, 5 slow lines in bundles, 6 everything once more.** Do not write a router or a checker before you have looked at it and at the tools it calls.
+- **A board made from a proven one keeps its core.** Name the older board and the parts or nets to keep in `"core"`; they come over with their copper, locked, and only the rest is routed. Do not place or route them anew. Read the `core` lines at the end: length and vias, old against new.
 - A part's owner comes from the schematic or its name, never from where it stands. State the ones it lists as unknown; do not guess them.
 - Report numbers (pair length, supply loss), not "connected". N clashes left means that nothing is settled.
 - If a step does not pass: owners and placement first, then move a chip, then the board's size.

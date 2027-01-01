@@ -19,7 +19,7 @@ import sys
 from shapely import STRtree
 from shapely.geometry import LineString, MultiPoint, Point
 
-from . import cap_owner, owner
+from . import cap_owner, core, owner
 from .kicad_board import Board
 from .pdn import NetSheet, Open, ampacity, via_ampacity
 
@@ -41,6 +41,8 @@ LIMITS = {
     'detour': 2.0,                  # routed length against the straight way ...
     'detour_mm': 25.0,              # ... when it costs more than this
     'plane_cut_mm': 5.0,            # track of one net on a layer that is meant to be a solid plane
+    'core_longer': 1.1,             # a fast line against the same one on the board the core came from (core.py) ...
+    'core_longer_mm': 2.0,          # ... when it is longer by more than this; more layer changes are never let through
     # supplies
     'max_mohm': 50.0,
     'max_drop_mv': 50.0,            # used instead when the supply's amps are given
@@ -304,11 +306,11 @@ class Check:
 
     # ---- is it one piece, and only with itself -------------------------------------------------------------------------
     def _copper(self):
-        """[(net, layers, shape, is a pad, what)] of pads, tracks and vias"""
+        """[(net, layers, shape, the part of a pad, what)] of pads, tracks and vias"""
         b = self.b
-        return [(p.net, set(p.layers), p.shape, True, f'{p.ref}.{p.num}') for p in b.pads if p.layers and (p.plated or not p.drill)] + \
-            [(t.net, {t.layer}, t.line.buffer(t.width / 2), False, 'track') for t in b.tracks] + \
-            [(v.net, set(v.layers), Point(v.x, v.y).buffer(v.size / 2), False, 'via') for v in b.vias]
+        return [(p.net, set(p.layers), p.shape, p.ref, f'{p.ref}.{p.num}') for p in b.pads if p.layers and (p.plated or not p.drill)] + \
+            [(t.net, {t.layer}, t.line.buffer(t.width / 2), None, 'track') for t in b.tracks] + \
+            [(v.net, set(v.layers), Point(v.x, v.y).buffer(v.size / 2), None, 'via') for v in b.vias]
 
     def open(self):
         """nets whose pads are not all joined by copper, fills counted.  No clash between nets does not mean that each one is whole."""
@@ -342,15 +344,18 @@ class Check:
                 yield Finding('open', net, len(k), 1, f'{net} is in {len(k)} pieces; apart from the rest: {", ".join(names[:3])}', c.x, c.y)
 
     def short(self):
-        """copper of two nets that touches.  A program that saves the board may then give both one name, and no rule check sees it again."""
+        """copper of two nets that touches; two pads of one part may (a net tie).  A program that saves the board may then give both one name, and no rule check sees it again."""
         items = self._copper()
         shapes = [it[2] for it in items]
         seen = set()
         for i, j in zip(*STRtree(shapes).query(shapes, 'intersects')):
             a, z = items[i], items[j]
-            if i < j and a[0] != z[0] and a[1] & z[1] and not (a[3] and z[3]) and (a[0], z[0]) not in seen:
+            if i < j and a[0] != z[0] and a[1] & z[1] and not (a[3] and a[3] == z[3]) and (a[0], z[0]) not in seen:
+                c = a[2].intersection(z[2])
+                if a[3] and z[3] and c.area < 1e-4:                             # pad beside pad: edge to edge is a matter of clearance
+                    continue
                 seen |= {(a[0], z[0]), (z[0], a[0])}
-                c = a[2].intersection(z[2]).centroid
+                c = c.centroid
                 yield Finding('short', f'{a[0] or "no net"} {z[0] or "no net"}', 0, 0,
                               f'{a[4]} of {a[0] or "no net"} touches {z[4]} of {z[0] or "no net"}', c.x, c.y)
 
@@ -597,12 +602,49 @@ class Check:
                 if d > self.lim['esd_ground_mm']:
                     yield Finding('esd', f'{ref}.{g.num}', d, self.lim['esd_ground_mm'], f'{ref} pin {g.num}: {_mm(d)} to a {g.net} via', g.x, g.y)
 
-    CHECKS = ('open', 'short', 'netlist', 'pair_skew', 'pair_length', 'pair_apart', 'bus_spread', 'ref_void', 'return_via', 'parallel', 'detour', 'plane_cut',
+    # ---- against the board that the core came from ----------------------------------------------------------------------
+    @functools.cached_property
+    def _core(self):
+        return core.Core(self.b, self.c) if self.c.get('core') else None
+
+    def core(self):
+        """parts and copper that were to stay as on the older board"""
+        for key, n, text, x, y in self._core.findings() if self._core else ():
+            yield Finding('core', key, n, 0, text, x, y)
+
+    def core_lines(self):
+        """every fast pair and line that both boards have: no longer, and no more layer changes, than it was"""
+        for ends, mm, vias, same in self._core.compare(self.pairs, self.fast) if self._core else ():
+            name = ' / '.join(n for n, *_ in mm)
+            size = lambda d: f'{d:.1f}' if d < math.inf else 'not joined'
+            self.table.append(('core', name, f'{ends}: ' + ' / '.join(f'{size(a)} -> {size(z)}' for _, a, z in mm) + ' mm, vias '
+                               + ' / '.join(f'{a} -> {z}' for _, a, z in vias) + ('' if same else '  (other ends, so not judged against it)')))
+            for (n, a, z), (_, va, vz) in zip(mm, vias) if same else ():
+                if z > self.lim['core_longer'] * a and z - a > self.lim['core_longer_mm']:
+                    yield Finding('core_lines', f'{n} {ends}', z, a, f'{n}: {size(z)} mm from {ends}, was {a:.1f} mm on the older board')
+                if vz > va:
+                    yield Finding('core_lines', f'{n} vias', vz, va, f'{n}: {vz} vias, had {va} on the older board')
+
+    def _as_before(self, f):
+        """does the older board have this finding too, no worse, at the kept part?  Then it is not this board's doing"""
+        if f.check in ('core', 'core_lines', 'open', 'short', 'netlist', 'supply', 'switch_node'):
+            return False
+        mine = self._core
+        if not any(re.search(rf'(?<!\w){re.escape(n)}(?!\w)', f.key) for n in {mine.new_ref(r) for r in mine.parts} | set(mine.names.values())):
+            return False
+        if self._before is None:
+            old = Check(mine.old, {k: v for k, v in self.c.items() if k not in ('core', 'accept', 'netlist', 'off')})
+            self._before = {(g.check, g.key): g.value for c in self.CHECKS if c not in ('open', 'short', 'supply', 'switch_node') for g in getattr(old, c)()}
+        was = self._before.get((f.check, f.key))
+        return was is not None and (was == f.value or abs(was - f.value) <= 0.05 * abs(was) + 0.05)
+    _before = None
+
+    CHECKS = ('core', 'core_lines', 'open', 'short', 'netlist', 'pair_skew', 'pair_length', 'pair_apart', 'bus_spread', 'ref_void', 'return_via', 'parallel', 'detour', 'plane_cut',
               'supply', 'switch_node', 'capacitor', 'cap_owner', 'owner', 'cap_via', 'thermal', 'esd')
 
     def run(self, only=None):
         """(findings that count, accepted ones, accept entries that no longer occur)"""
-        found = [f for c in self.CHECKS if (c in only if only else c not in self.c.get('off', ())) for f in getattr(self, c)()]
+        found = [f for c in self.CHECKS if (c in only if only is not None else c not in self.c.get('off', ())) for f in getattr(self, c)()]
         accept = self.c.get('accept', {})
         left, ok, hit = [], [], set()
         for f in found:
@@ -610,9 +652,11 @@ class Check:
             if k and accept[k].strip():
                 ok.append((f, accept[k]))
                 hit.add(k)
+            elif self._core and self._as_before(f):
+                ok.append((f, 'the same on the board the core came from'))
             else:
                 left.append(f)
-        return left, ok, [] if only else sorted(set(accept) - hit)
+        return left, ok, [] if only is not None else sorted(set(accept) - hit)
 
 
 # ---- small geometry
@@ -752,7 +796,7 @@ def main(argv=None):
     if a.do == 'init':
         print(json.dumps(template(a.board), indent=1))
         return 0
-    config = json.load(open(a.config, encoding='utf-8')) if a.config else {}
+    config = core.located(json.load(open(a.config, encoding='utf-8')), a.config) if a.config else {}
     c = Check(a.board, config)
     left, ok, stale = c.run(a.only and a.only.split(','))
     if a.json:

@@ -12,6 +12,7 @@ PYTHONPATH=src python -m pcb_fast_route.flow check board rules.json           # 
 
 | Step | What is done | What must hold before the next one |
 | --- | --- | --- |
+| 0 `core` | Only for a board made from an older one: the proven parts and the copper between them come over as one block, locked ([below](#a-board-made-from-a-proven-one)) | Same places, same nets, all of its copper, nothing new too close to it |
 | 1 `owner` | Nothing is routed. Each small part is matched to the part it belongs to, by statement, circuit role and name, never by where it stands | It stands there. Parts that it cannot tell are listed, not guessed |
 | 2 `supply` | Feedback lines of the converters, then supplies as wide as their current needs, converter switch nodes, ground vias | Loss from source to load within its limit, capacitors near, no overloaded track or via |
 | 3 `fast` | Pairs side by side on the outer layers, then single fast lines | Length, skew and ground below within their limits |
@@ -26,6 +27,21 @@ It stops at the first step that does not pass, with exit code 1. **"Everything i
 - A finding that is meant to be so: `"accept": {"owner R12": "the reason"}`.
 - The single tools below (`owner`, `autoroute`, `bundle`, `si_pi`, `si_pi_fix`) are what it calls. Use them for one job on a board; use `flow` for a new one.
 - With `kicad-cli` installed the pours are rebuilt after each step. Without it, and in EasyEDA Pro, rebuild them in the program and run `flow check` again.
+
+### A Board Made from a Proven One
+
+Keep what works, route only what is new. Give the older board and the parts or nets to keep in `rules.json`:
+
+```json
+"core": {"board": "older.kicad_pcb", "parts": ["U1", "C1*", "J2"], "nets": ["CSI_*"], "at": [12.0, 0, 90]}
+```
+
+- `parts` stand as they did, and the copper between them comes along; `nets` come whole, with the parts on them. Copper that led to other parts is cut back to the last joint.
+- `at` is how far the block moves (x, y in mm, turn in degrees). Left out, it is read from where most of these parts stand now. `refs` (`{"U1": "U7"}`) is for parts with a new name; new net names are read from the pads.
+- The block is not routed again, not lengthened and not ripped up. At the end every fast pair and line is compared with the older board: **longer by more than 10 % and 2 mm, or one more via, is not a pass** (`limits`: `core_longer`, `core_longer_mm`). A line that leads to another part now is listed, not judged.
+- A finding that the older board has too, no worse, at the kept part, is printed as accepted.
+- The new board's netlist and footprints must be there already. On EasyEDA Pro boards parts cannot be moved from here: place the block first; its tracks are brought over, but not locked in the editor.
+- Another dielectric below the outer layers is a finding, if both files state their stackup: the impedances would not be the proven ones.
 
 ## Highlights
 
@@ -165,6 +181,7 @@ PYTHONPATH=src python -m pcb_fast_route.easyeda back  PCB1.epcb2 board.kicad_pcb
 │   ├── __init__.py                        # Kernel compiler/loader helpers
 │   ├── _grid_astar.c                      # Native C 45-degree Grid A* engine
 │   ├── flow.py                            # START HERE: the whole order in one command, checked after every step
+│   ├── core.py                            # Parts and copper kept from an older board
 │   ├── owner.py                           # Which part each small part belongs to
 │   ├── cap_owner.py                       # The same for capacitors
 │   ├── negotiate.py                       # Dense boards: all nets at once, in bundles
@@ -195,6 +212,7 @@ PYTHONPATH=src python -m pcb_fast_route.easyeda back  PCB1.epcb2 board.kicad_pcb
     ├── test_fast_route_fixes.py           # Rip-up symmetry, plane-blocker protection & detour shortening tests
     ├── test_pdn_and_eng_check.py          # 2D Laplace PDN, engineering/SI gates & track-widening tests
     ├── test_flow.py                       # The whole order, and the limits that stop it
+    ├── test_core.py                       # A block kept from an older board
     ├── test_owner.py                      # Owners by role, open nets, shorts
     ├── test_cap_owner.py                  # Owners of capacitors
     ├── test_negotiate.py                  # Negotiated routing

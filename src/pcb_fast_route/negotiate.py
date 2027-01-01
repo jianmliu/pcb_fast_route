@@ -156,6 +156,7 @@ class Negotiator:
         order = sorted(self.items, key=lambda i: (i.goals is not None, i.name not in first, first.get(i.name, ''), sum(map(len, i.comps))))
         self.walled = [i for i in order if not i.whole and not self.lay(i, price)]
         for i in self.walled:
+            self.rip(i)                                                         # what it did lay would stay in the way, and nobody would see it
             self.log(f'  no way even alone: {i.name} at {fr.mm(i.comps[0][0][1])}, {fr.mm(i.comps[0][0][2])}')
         self.items = [i for i in self.items if i not in self.walled]
         self.log(f'{len(self.nets)} nets and {len(self.items) - len(self.nets)} plane pads laid, {len(self.walled)} walled in: '
