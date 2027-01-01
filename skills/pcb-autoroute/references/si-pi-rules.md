@@ -10,7 +10,8 @@ Limits are defaults in `si_pi.LIMITS`. Those marked *own* are working values wit
 | --- | --- | --- | --- |
 | Measure the resistance of every supply from source to load. A 62 mm way of 0.2 mm track is about 190 mΩ: 1 A loses 0.19 V on it. | `supply` | 50 mΩ, or 50 mV at the given amps (*own*) | `si_pi_fix --only supply` lays a wide second way (190 to about 30 mΩ on that example) |
 | Tracks and vias must carry the current. | `ampacity` | 20 K rise, IPC-2221 | same |
-| The input capacitor stands at the pin. A capacitor in the schematic can end up 40 mm away. | `cap_far` | 4 mm (*own*; follow the datasheet where it gives a distance) | new place: feed `Check.pin_targets` to `fast_place.py` |
+| The input capacitor stands at the pin. A capacitor in the schematic can end up 40 mm away. | `cap_far` | 4 mm (*own*; follow the datasheet where it gives a distance) | new place, by its owner (`cap_owner.py`) |
+| A capacitor stands at the chip it belongs to, not at another one on the same rail. | `cap_owner` | 5 mm (*own*) | state the owners, then `fast_place.py` |
 | A capacitor returns to the ground its chip uses (`AGND` or `GND`). | `cap_ground` | same net | re-net or move |
 | A capacitor's or protection part's ground pad has a ground via beside it. | `cap_via`, `esd` | 2.0 / 1.5 mm (*own*) | `--only ground` |
 | An exposed pad has vias to the plane. | `thermal` | 2 vias (*own*) | `--only thermal` |

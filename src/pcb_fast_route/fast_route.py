@@ -103,6 +103,8 @@ def _load_lib():
     lib.router_update_hist.restype = i32
     lib.router_check_seg_conflict.argtypes = [vp, i32, i32, i32, i32, i32, u16]
     lib.router_check_seg_conflict.restype = i32
+    lib.router_dearer_seg.argtypes = [vp, i32, i32, i32, i32, i32, u16, i32]
+    lib.router_dearer_seg.restype = i32
     lib.router_check_via_conflict.argtypes = [vp, i32, i32, u16]
     lib.router_check_via_conflict.restype = i32
     lib.router_astar.argtypes = [vp, u16, p32, i32, p32, i32, i32, i32, i32, i32, i32, i32, p32, i32]
@@ -262,7 +264,7 @@ class FastRouter:
         self.via_keep_mm = max(VIA_D / 2.0 + CLR, VIA_DRILL / 2.0 + self.hole_clr)
         self.tt_rad = 4
         self.tv_rad = int(math.ceil((TRACK_W / 2.0 + self.via_keep_mm) / GRID))
-        self.vv_rad = int(math.ceil(max(VIA_D + CLR, VIA_DRILL + self.hole_h2h) / GRID))
+        self.vv_rad = int(math.ceil(max(VIA_D + CLR, VIA_DRILL + self.hole_h2h, (VIA_D + VIA_DRILL) / 2.0 + self.hole_clr) / GRID - 1e-6))
 
         self.routed_tracks = collections.defaultdict(list)  # nid -> [(L, pts_mm, w)]
         self.routed_vias = collections.defaultdict(list)    # nid -> [(x_mm, y_mm)]
@@ -418,7 +420,7 @@ class FastRouter:
             y0, y1 = gy(p.y - p.h / 2.0), gy(p.y + p.h / 2.0)
             for L in self.pad_layers[id(p)]:
                 self.lib.router_force_stat_box(self.r, L, x0, y0, x1, y1, nval)
-            if p.drill <= 0:
+            if p.drill <= 0 and not getattr(D, 'VIA_IN_PAD', False):
                 # Keep routed via annular ring >= 0.10 mm clear of SMD pad copper (matches output.py DRC);
                 # VIA_IN_PAD_OK EP vias are re-stamped right below so no new via can clip the edge of an EP pad.
                 m = VIA_D / 2.0 + 0.10

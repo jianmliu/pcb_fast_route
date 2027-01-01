@@ -389,6 +389,21 @@ int router_check_seg_conflict(Router *r, int layer, int x0, int y0, int x1, int 
     return 0;
 }
 
+/* Negotiation: every centre cell of a segment that lies too near to another net gets dearer (it and its neighbours).
+ * Returns how many cells do; inc = 0 only counts. */
+int router_dearer_seg(Router *r, int layer, int x0, int y0, int x1, int y1, uint16_t net_val, int inc) {
+    int dx = abs(x1 - x0), dy = abs(y1 - y0), steps = dx > dy ? dx : dy, n = 0;
+    if (steps < 1) steps = 1;
+    for (int s = 0; s <= steps; s++) {
+        int x = x0 + (x1 - x0) * s / steps, y = y0 + (y1 - y0) * s / steps;
+        if (x < 0 || x >= r->W || y < 0 || y >= r->H) continue;
+        if (!has_foreign(r->dyn_cnt, r->dyn_sum, r->dyn_sq, layer * r->HW + y * r->W + x, net_val)) continue;
+        n++;
+        if (inc) router_bump_hist(r, layer, x, y, 1, inc);
+    }
+    return n;
+}
+
 /* Check whether a routed via at (cx, cy) for net_val overlaps any foreign dynamic net. */
 int router_check_via_conflict(Router *r, int cx, int cy, uint16_t net_val) {
     if (cx < 0 || cx >= r->W || cy < 0 || cy >= r->H) return 0;

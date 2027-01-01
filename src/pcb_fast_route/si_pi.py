@@ -18,6 +18,7 @@ import sys
 from shapely import STRtree
 from shapely.geometry import LineString, Point
 
+from . import cap_owner
 from .kicad_board import Board
 from .pdn import NetSheet, Open, ampacity, via_ampacity
 
@@ -41,12 +42,13 @@ LIMITS = {
     'max_drop_mv': 50.0,            # used instead when the supply's amps are given
     'rise_k': 20.0,                 # track and via heating at those amps, IPC-2221
     'cap_mm': 4.0,                  # chip supply pin to its capacitor, pad edge to pad edge
+    'cap_owner_mm': 5.0,            # capacitor to the chip it belongs to (cap_owner.py), pad edge to pad edge
     'cap_ground_mm': 2.0,           # capacitor's ground pad to a ground via
     'thermal_vias': 2,
     'thermal_mm': 0.0,              # how far outside the exposed pad they may stand
     'esd_ground_mm': 1.5,
 }
-GROUND = re.compile(r'(^|[/_])(A|D|P|E|C)?(GND|VSS)(A|D|P)?\d*$', re.I)
+GROUND = cap_owner.GROUND
 POWER = re.compile(r'^/?(?!.*(SENSE|_FB|_EN|PGOOD))(\+|VCC|VDD|VBAT|VBUS|VSYS|VIN|VOUT|SYS$|V\d|\d+V\d*|[AD]\d?V(DD|CC|\d))', re.I)
 FAST = re.compile(r'(DQS|DQ\d|DM\d|DMI|SDQ|TX[DPN]?\d|RX[DPN]?\d|DSI|CSI|USB|HDMI|TMDS|LVDS|MDI|SSTX|SSRX|PCIE|TRX|TXRX|(^|[/_])D[PNM+-]$)', re.I)
 CLOCK = re.compile(r'(CLK|SCK|SCLK|LRCK|WCLK|SWCLK|(^|_)CK\d?([_PN]|$))', re.I)
@@ -355,6 +357,26 @@ class Check:
                     yield Finding('cap_ground', f'{ref}.{pin.num} {r}', 0, 0,
                                   f'{r} of {ref} pin {pin.num} returns to {back.net}, the chip to {"/".join(sorted(own))}', back.x, back.y)
 
+    def cap_owner(self):
+        """a capacitor away from the chip it belongs to, though another one's may stand there and `capacitor` be content"""
+        nets = collections.defaultdict(list)
+        for p in self.b.pads:
+            if p.net and (p.ref, p.num) not in nets[p.net]:
+                nets[p.net].append((p.ref, p.num))
+        stated = {**self.b.owner, **self.c.get('cap_owners', {})}
+        self.owned, self.owner_unknown = cap_owner.owners(nets, self.gnd, stated)
+        for c, own in self.owned.items():
+            if own.why == 'only chip on the net':               # no word that it is meant for that chip
+                continue
+            at = set(cap_owner.spots(nets, c, own, self.gnd))
+            live = {n for n, m in nets.items() if at & set(m)}
+            d = min((q.shape.distance(p.shape) for q in self.b.parts[c] if q.net in live
+                     for p in self.b.parts[own.chip] if (p.ref, p.num) in at), default=math.inf)
+            if d > self.lim['cap_owner_mm']:
+                q = self.b.parts[c][0]
+                yield Finding('cap_owner', c, d, self.lim['cap_owner_mm'],
+                              f'{c} belongs to {own.chip}{"." + own.pin if own.pin else ""} ({own.why}): {_mm(d)} away', q.x, q.y)
+
     def cap_via(self):
         done = set()
         for r, c in sorted(self._caps().items()):
@@ -403,7 +425,7 @@ class Check:
                     yield Finding('esd', f'{ref}.{g.num}', d, self.lim['esd_ground_mm'], f'{ref} pin {g.num}: {_mm(d)} to a {g.net} via', g.x, g.y)
 
     CHECKS = ('pair_skew', 'pair_apart', 'bus_spread', 'ref_void', 'return_via', 'parallel', 'detour', 'plane_cut',
-              'supply', 'capacitor', 'cap_via', 'thermal', 'esd')
+              'supply', 'capacitor', 'cap_owner', 'cap_via', 'thermal', 'esd')
 
     def run(self, only=None):
         """(findings that count, accepted ones, accept entries that no longer occur)"""
