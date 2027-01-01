@@ -28,6 +28,7 @@ Drive dense 4-layer KiCad boards (`JLC04161H-3313` / `JLC04121H-3313`) not only 
 - A part's owner comes from the schematic or its name, never from where it stands. State the ones it lists as unknown; do not guess them.
 - Report numbers (pair length, supply loss), not "connected". N clashes left means that nothing is settled.
 - If a step does not pass: owners and placement first, then move a chip, then the board's size.
+- **A dense board may not come out whole.** On a 323-part 4-layer board with parts that the owner step had refused (run on with `--keep-going`), about 30 of 212 nets were still open at the end. Correct the placement first, and never read `--keep-going` as a pass.
 - Fast pairs are laid early and stay. If the board is so dense that they wall in other pads, move parts, or route all again with `autoroute --negotiate --again` and check the pairs' limits afterwards.
 
 The phases below say what happens inside, for boards described by a design module.
