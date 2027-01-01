@@ -240,7 +240,7 @@ class Flow:
             lay(nets)
             self.job(self.open_nets(self.planes))
             self.refill()
-            self.repair('ground', 'thermal')
+            self.repair('ground', 'thermal', 'return')
 
     def _lay_fast(self, nets):
         todo, c = set(self.open_nets(nets)), Check(self.b, self.c)
@@ -263,6 +263,7 @@ class Flow:
         todo = self.open_nets(nets)
         if todo:                                                                # no way on the two outer layers
             self.job(todo, [], laps=20)
+            self.once_more(nets, [], 'quiet')
 
     def route_slow(self, nets):
         todo = self.open_nets(nets)
@@ -274,17 +275,26 @@ class Flow:
         for g in groups:
             self.say('  together: ' + ' '.join(g))
         self.job(todo, groups)
-        mine = sorted((set(nets) | self.quiet) - {t.net for t in self.first.tracks} - {v.net for v in self.first.vias})
-        todo = self.open_nets(sorted(set(nets) | self.quiet))
-        if todo:                                                                # room is short: the quiet lines may move too, all at once
-            self.say(f'  {len(todo)} left open, once more with the quiet and slow lines of this run free to move: ' + ' '.join(todo))
-            before = os.path.join(self.dir, 'before.kicad_pcb')
-            shutil.copy(self.at, before)
-            self.job(sorted({*mine, *todo}), groups, again=mine)
-            now = self.open_nets(sorted(set(nets) | self.quiet))
-            self.say(f'  {len(now)} open after it' + ('' if len(now) < len(todo) else ', no better: as it was'))
-            if len(now) >= len(todo):
-                self.take(lambda p: shutil.copy(before, p))
+        self.once_more(set(nets) | self.quiet, groups, 'quiet and slow')         # room is short: the quiet lines may move too, all at once
+        rest = self.open_nets(self.planes)
+        if rest:                                                                # a ground pad that later lines cut off
+            self.job(rest)
+
+    def once_more(self, nets, groups, what):
+        """where nets are still open, all of these that this run laid are taken off and negotiated together; kept if fewer are open then"""
+        nets = sorted(nets)
+        todo = self.open_nets(nets)
+        if not todo:
+            return
+        mine = sorted(set(nets) - {t.net for t in self.first.tracks} - {v.net for v in self.first.vias})
+        self.say(f'  {len(todo)} left open, once more with the {what} lines of this run free to move: ' + ' '.join(todo))
+        before = os.path.join(self.dir, 'before.kicad_pcb')
+        shutil.copy(self.at, before)
+        self.job(sorted({*mine, *todo}), groups, again=mine)
+        now = self.open_nets(nets)
+        self.say(f'  {len(now)} open after it' + ('' if len(now) < len(todo) else ', no better: as it was'))
+        if len(now) >= len(todo):
+            self.take(lambda p: shutil.copy(before, p))
 
     # ---- the steps
     def near(self):

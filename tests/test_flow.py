@@ -119,7 +119,7 @@ def test_quiet_lines_move_when_slow_ones_find_no_way(tmp_path, monkeypatch, caps
             lay(nets, groups, again=again, **k)
     monkeypatch.setattr(f, 'job', job)                              # the first go finds no way at all
     f.route_slow(sorted(steps['slow']))
-    assert asked == [set(), f.quiet | steps['slow']]
+    assert asked[:2] == [set(), f.quiet | steps['slow']]                # and then the ground pads that are left
     assert bool(f.open_nets(steps['slow'])) == blocked and not f.open_nets(f.quiet)
     if blocked:
         assert {n: len(f.b.of(n)[0]) for n in f.quiet} == before and 'as it was' in capsys.readouterr().out

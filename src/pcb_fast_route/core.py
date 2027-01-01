@@ -131,18 +131,23 @@ class Core:
 
     # ---- its copper
     def _copper(self):
-        tracks, vias = [], []
+        tracks, vias, turns = [], [], []
         stays = [p.shape for r in self.parts for p in self.old.parts[r]]
         area = MultiPoint([q for g in stays for q in g.envelope.exterior.coords]).convex_hull if stays else Point()
-        for net in sorted(self.names):
+        here = {self.new_ref(r) for r in self.parts}
+        new = [p.shape for p in self.b.pads if p.ref not in here]
+        self.others = STRtree(new) if new else None
+        for net in sorted(self.names, key=lambda n: (any(k[1] == n for k in self.old.fills), n)):       # poured nets last
             pads = [p for p in self.old.of(net)[2] if p.ref in (self.parts if net in self.whole else self.inner)]
-            t, v = self._between(net, pads, area)
+            t, v = self._between(net, pads, area, turns)
             tracks += t
             vias += v
+            turns += [(net, Point(q.x, q.y)) for q in v]
         return tracks, vias
 
-    def _between(self, net, pads, area):
-        """tracks and vias of an old net that join these pads, or lead from one into a pour; ground vias among the parts stay too"""
+    def _between(self, net, pads, area, turns):
+        """tracks and vias of an old net that join these pads, or lead from one into a pour.  Ground vias among the parts stay too
+        where they stand alone or beside a layer change of the core, unless a new part needs the place"""
         b = self.old
         ts, vs, _ = b.of(net)
         poured = {l: b.fill(l, net) for l in b.layers if b.fills.get((l, net))}
@@ -159,7 +164,9 @@ class Core:
         near = [touching(l, g, i) for i, (l, g) in enumerate(items)]
         seen, todo = set(), list(range(nt + nv, len(items)))
         if poured:
-            todo += [nt + k for k, v in enumerate(vs) if area.covers(Point(v.x, v.y)) and not near[nt + k]]
+            at = [(k, v, Point(v.x, v.y)) for k, v in enumerate(vs)]
+            todo += [nt + k for k, v, q in at if (area.covers(q) and not near[nt + k] or any(n != net and q.distance(t) < 3.0 for n, t in turns))
+                     and not (self.others and len(self.others.query(Point(self.put((v.x, v.y))).buffer(v.size / 2), 'dwithin', self.gap)))]
         while todo:
             i = todo.pop()
             if i not in seen:

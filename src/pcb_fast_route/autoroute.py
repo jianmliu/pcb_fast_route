@@ -140,7 +140,7 @@ class Job:
         for l in inner:
             for net in b.nets:
                 g = b.fill(l, net)
-                if g.area > 0.1 * self.w * self.h:
+                if g.area > 0.04 * self.w * self.h:                             # an analog ground fills a corner only
                     taken.add(l)
                     big = max(_parts_of(g), key=lambda p: p.area)
                     if big.area > self.planes.get(net, (None, Polygon()))[1].area:
@@ -265,7 +265,14 @@ class Job:
         name = route.net_names
         self.new_tracks = [(name[n], self.layer[l], w, [at(p) for p in pts]) for n, ts in sorted(fr.routed_tracks.items()) for l, pts, w in ts
                            if l < len(self.layer)]
-        self.new_vias = [(name[n], *at(v), r['via'], r['drill']) for n, vs in sorted(fr.routed_vias.items()) for v in dict.fromkeys(vs)]
+        vias = [(name[n], *at(v), r['via'], r['drill']) for n, vs in sorted(fr.routed_vias.items()) for v in dict.fromkeys(vs)]
+        there, self.new_vias = collections.defaultdict(list), []                # a way that ends in a via of its own net needs no second one there
+        for v in self.vias:
+            there[v.net].append((v.x, v.y))
+        for n, x, y, *size in vias:
+            if all(math.dist((x, y), q) > 0.1 for q in there[n]):
+                there[n].append((x, y))
+                self.new_vias.append((n, x, y, *size))
         fr.lib.router_free(fr.r)
         fr.r = None
         self.open = [(n, k) for n, k in self.pieces().items() if k > 1 and not _match(n, self.skip)]

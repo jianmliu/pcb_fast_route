@@ -113,3 +113,22 @@ def test_a_finding_that_the_older_board_has_too_is_accepted_and_told(tmp_path):
     c = Check(far, {'core': {**CORE, 'board': far}})
     left, ok, _ = c.run(['capacitor'])
     assert not left and [(f.key, why) for f, why in ok] == [('U1.3', 'the same on the board the core came from')]
+
+
+def test_ground_vias_beside_a_layer_change_come_along_unless_a_new_part_needs_the_place(tmp_path):
+    d = draw(True).via('USB_DP', 12, 6).via('GND', 12, 4.5).part('X1', 13, 4.5, pads('GND')).track('GND', [(12, 4.5), (13, 4.5)])
+    d.plane('GND', 'In2.Cu', .5, .5, 39.5, 29.5).track('USB_DP', [(12, 6), (20, 6)], .15, 'B.Cu').via('USB_DP', 20, 6)
+    c = {'core': {**CORE, 'board': d.save(tmp_path / 'old.kicad_pcb')}}
+    there = lambda new: [(x, y) for net, x, y, _ in Core(Board(new.save(tmp_path / 'x.kicad_pcb')), c).laid()[1] if net == 'GND']
+    assert (12, 4.5) in there(draw(False)) and (12, 4.5) not in there(draw(False).part('R9', 12, 4.2, pads('NEW')))
+
+
+def test_a_ground_via_is_not_drilled_twice(tmp_path):
+    from pcb_fast_route.autoroute import Job
+    d = Draw().part('U1', 10, 10, pads('GND')).part('U2', 20, 10, pads('GND')).via('GND', 10, 12).plane('GND', 'In1.Cu', .5, .5, 39.5, 29.5)
+    d.plane('A', 'In2.Cu', .5, .5, 10, 10)                                      # a corner of an inner layer: a plane too
+    job = Job(Board(d.save(tmp_path / 'a.kicad_pcb')))
+    assert set(job.planes) == {'GND', 'A'}
+    job.run()
+    at = [(v.x, v.y) for v in job.vias] + [v[1:3] for v in job.new_vias]
+    assert len(at) == len({(round(x), round(y)) for x, y in at}) and not job.near() and not job.open
