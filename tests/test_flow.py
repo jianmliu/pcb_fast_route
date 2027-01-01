@@ -78,3 +78,15 @@ def test_init_asks_for_what_it_does_not_know(tmp_path, capsys):
     c = json.loads(capsys.readouterr().out)
     assert c['owners'] == {'R1': '?'} and c['route']['clearance'] > 0
     assert list(Check(str(tmp_path / 'a.kicad_pcb'), c).owner()) == []
+
+
+def test_a_pour_that_was_never_filled_is_not_routed_as_tracks(tmp_path):
+    path = board(tmp_path / 'a.kicad_pcb')
+    text = open(path).read()
+    i = text.index('(filled_polygon')
+    open(path, 'w').write(text[:i] + ')' + text[text.index('\n', i):])
+    said = []
+    f = flow.Flow(path, {'supplies': SUPPLY}, said.append)
+    assert f.pours == {'GND'} and 'never filled' in said[0]
+    assert all('GND' not in nets for nets in f.classes().values())
+    f.close()

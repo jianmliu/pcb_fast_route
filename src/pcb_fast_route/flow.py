@@ -33,7 +33,7 @@ import tempfile
 
 from . import bundle, easyeda
 from .autoroute import RULES, Job, board_rules
-from .kicad_board import Board
+from .kicad_board import Board, kid, kids
 from .pdn import RHO, ampacity
 from .si_pi import Check, pairs, template
 from .si_pi_fix import Fixer
@@ -45,7 +45,6 @@ CHECKS = {
     'fast': ('short', 'pair_length', 'pair_skew', 'pair_apart', 'bus_spread', 'ref_void', 'return_via', 'plane_cut'),
     'quiet': ('short', 'parallel', 'detour'),
     'slow': ('open', 'short', 'detour'),
-    'final': Check.CHECKS,
 }
 ROUTE = {'pair_width': None, 'pair_gap': None, 'supply_width': None, 'minutes': 10, 'laps': 80, 'widths': {}, 'pours': None}
 
@@ -69,14 +68,20 @@ class Flow:
         project = os.path.splitext(self.source)[0] + '.kicad_pro'
         if os.path.exists(project):
             shutil.copy(project, os.path.join(self.dir, 'board.kicad_pro'))
-        self.b = self.first = Board(self.at)
+        self.b, self.refilled, self.routing = Board(self.at), False, False
+        empty = self.empty_zones()
+        if empty:
+            self.refill()
+            empty = self.empty_zones()
+            if empty:
+                self.say('pours never filled, so left to themselves: ' + ', '.join(sorted(empty)) + '.  Fill them first: a plane is known by its copper')
+        self.first = self.b
         self.c.setdefault('netlist', {f'{p.ref}.{p.num}': p.net for p in self.b.pads if p.num})
         self.c['rules'] = {**{k: self.rules[k] for k in ('clearance', 'via', 'drill', 'hole_gap')}, **self.c.get('rules', {})}
         c = Check(self.b, self.c)
         planes = Job(self.b, self.rules).planes
         poured = {n for (l, n), g in self.b.fills.items() if g} - set(planes) if self.opt['pours'] is None else set(self.opt['pours'])
-        self.pours, self.planes = poured, planes
-        self.refilled = False
+        self.pours, self.planes = poured | empty - set(planes), planes
 
     def close(self):
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -89,10 +94,14 @@ class Flow:
         os.replace(new, self.at)
         self.b = Board(self.at)
 
+    def empty_zones(self):
+        nets = {(kid(z, 'net_name') or ('', self.b._net(z)))[1] for z in kids(self.b.tree, 'zone') if not kid(z, 'keepout')}
+        return {n for n in nets - {''} if not any(k[1] == n and g for k, g in self.b.fills.items())}
+
     def refill(self):
         """rebuild the pours with KiCad's own program, where it is installed: new tracks and vias cut into them"""
         tool = shutil.which('kicad-cli')
-        if not tool or not self.b.fills:
+        if not tool or not kids(self.b.tree, 'zone'):
             return
         done = subprocess.run([tool, 'pcb', 'drc', '--refill-zones', '--save-board', '--format', 'json', '-o', os.path.join(self.dir, 'drc.json'), self.at],
                               capture_output=True, text=True, timeout=900)
@@ -170,13 +179,34 @@ class Flow:
             self.say('  ' + ', '.join(f'{n} {w} mm' for n, w in zip([n for n in todo if n not in self.planes], [w for _, w in widths])))
             self.job(todo, widths=widths)
         self.refill()
+        self.repair('supply', 'ground', 'thermal')
+
+    def repair(self, *what):
         fix = Fixer(self.b, self.c)
-        for s in fix.run(['supply', 'ground', 'thermal']):
+        for s in fix.run(what):
             self.say('  ' + s)
         if fix.tracks or fix.vias or fix.gone:
             self.take(fix.save)
 
     def route_fast(self, nets):
+        was = len(self.open_nets(nets))
+        self._lay_fast(nets)
+        shut = self.open_nets(nets)
+        if shut and was and self.planes:
+            # the ground vias came first and may stand in the way; they find another place more easily than a pair does
+            self.say('  once more with the ground vias laid after them, for ' + ' '.join(shut))
+            old = {(round(v.x, 3), round(v.y, 3)) for v in self.first.vias}
+            kept = {t.line.wkt for t in self.first.tracks}
+            gone = [v for v in self.b.vias if v.net in self.planes and (round(v.x, 3), round(v.y, 3)) not in old] + \
+                [t for t in self.b.tracks if t.net in self.planes and t.line.wkt not in kept]
+            self.take(lambda p: self.b.save(p, remove=gone))
+            self._lay_fast(nets)
+            self.job(self.open_nets(self.planes))
+            self.refill()
+            self.repair('ground', 'thermal')
+        self.repair('length', 'return')
+
+    def _lay_fast(self, nets):
         todo, c = set(self.open_nets(nets)), Check(self.b, self.c)
         pr = [list(p) for p in c.pairs if todo & set(p)]
         w = self.opt['pair_width'] or self.rules['min_width']
@@ -184,12 +214,7 @@ class Flow:
             self.side_by_side(pr, w, max(self.opt['pair_gap'] or 0, self.rules['clearance']))
         rest = todo - {n for p in pr for n in p}
         if rest:
-            self.side_by_side([sorted(rest)] if len(rest) < 9 else [[n] for n in sorted(rest)], self.rules['min_width'], self.rules['clearance'])
-        fix = Fixer(self.b, self.c)
-        for s in fix.run(['length', 'return']):
-            self.say('  ' + s)
-        if fix.tracks or fix.vias or fix.gone:
-            self.take(fix.save)
+            self.side_by_side([[n] for n in sorted(rest)], self.rules['min_width'], self.rules['clearance'])
 
     def route_quiet(self, nets):
         todo = set(self.open_nets(nets))
@@ -244,18 +269,16 @@ class Flow:
     def judge(self, step, nets=()):
         """what is wrong after a step: [text]"""
         c = Check(self.b, self.c)
-        off = set(self.c.get('off', ()))
-        left, ok, stale = c.run([k for k in CHECKS[step] if k not in off])
-        bad = [f'{f.text}   [{f.check} {f.key}]' for f in left if not (f.check == 'open' and f.key in self.pours and not self.refilled)]
+        left, ok, stale = c.run(None if step == 'final' else [k for k in CHECKS[step] if k not in self.c.get('off', ())])
+        later = self.pours if self.routing and not self.refilled else ()        # joined when the pours are rebuilt, perhaps
+        bad = [f'{f.text}   [{f.check} {f.key}]' for f in left if not (f.check == 'open' and f.key in later)]
         if step in ('supply', 'fast', 'quiet'):
             bad += [f'{n} is not joined' for n in self.open_nets(nets)]
         if step in ('supply', 'final') and 'supplies' not in self.c:
             bad.append('no "supplies" in the config: nobody can say whether their loss is within the limit ([] if there is none to judge)')
         if step == 'final':
             bad += [f'{a} is {d} mm from {z or "copper without a net"} on {l} at {x}, {y}' for a, z, l, d, x, y in self.near()]
-            accept = self.c.get('accept', {})
-            hit = {k for k in accept if any(why == accept[k] for _, why in ok)}
-            bad += [f'accept "{k}" no longer occurs, take it off the list' for k in accept if k not in hit]
+            bad += [f'accept "{k}" no longer occurs, take it off the list' for k in stale]
         for kind, name, text in c.table:
             if step != 'final' or kind in ('pair', 'supply'):
                 self.say(f'  {kind:7} {name}  {text}')
@@ -278,7 +301,7 @@ class Flow:
 
     def run(self, route=True, keep_going=False, until='final'):
         """{step: [what is wrong]} of the steps that were done"""
-        classes, out = self.classes(), {}
+        classes, out, self.routing = self.classes(), {}, route
         for step in STEPS[:STEPS.index(until) + 1]:
             self.say(f'== {STEPS.index(step) + 1} {step}')
             nets = sorted(classes.get(step, ()))
